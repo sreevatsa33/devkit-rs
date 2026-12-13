@@ -1,4 +1,5 @@
 mod extended;
+mod intelligence;
 mod npm_semver;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
@@ -26,6 +27,10 @@ enum Commands {
         path: PathBuf,
         #[arg(long)]
         json: bool,
+        #[arg(long)]
+        ai: bool,
+        #[arg(long, default_value = "qwen2.5:3b")]
+        model: String,
     },
     #[command(about = "Check whether development ports are available")]
     Ports {
@@ -36,7 +41,7 @@ enum Commands {
     },
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct Finding {
     severity: Severity,
     category: String,
@@ -45,7 +50,7 @@ struct Finding {
     recommendation: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum Severity {
     Info,
@@ -59,6 +64,9 @@ struct DiagnosticReport {
     project_path: String,
     project_types: Vec<String>,
     findings: Vec<Finding>,
+    issues: Vec<intelligence::DiagnosticIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai_explanation: Option<String>,
 }
 
 fn add_finding(
@@ -683,7 +691,9 @@ fn diagnose(root: &Path) -> Result<DiagnosticReport, String> {
         version: env!("CARGO_PKG_VERSION").to_string(),
         project_path: root.display().to_string(),
         project_types: project_types.into_iter().collect(),
+        issues: intelligence::build_issues(&findings),
         findings,
+        ai_explanation: None,
     })
 }
 
@@ -711,15 +721,58 @@ fn print_report(report: &DiagnosticReport) {
         println!("  Recommendation: {}", finding.recommendation);
     }
 
-    println!("\n{} findings reported.\n", report.findings.len());
+    println!("\nROOT-CAUSE ANALYSIS");
+    if report.issues.is_empty() {
+        println!("No actionable warnings were grouped into issues.");
+    } else {
+        for issue in &report.issues {
+            println!(
+                "\n[{} | score {}] {}",
+                issue.priority, issue.priority_score, issue.title
+            );
+            println!("  {}", issue.summary);
+            for action in &issue.actions {
+                println!("  Action: {}", action.description);
+                if let Some(command) = &action.command {
+                    println!("  Suggested command: {command}");
+                }
+                println!("  Approval required: {}", action.approval_required);
+            }
+        }
+    }
+
+    if let Some(explanation) = &report.ai_explanation {
+        println!("\nLOCAL AI EXPLANATION");
+        println!("{explanation}");
+    }
+
+    println!(
+        "\n{} findings and {} actionable issues reported.\n",
+        report.findings.len(),
+        report.issues.len()
+    );
 }
 
 fn main() {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Diagnose { path, json } => match diagnose(&path) {
-            Ok(report) => {
+        Commands::Diagnose {
+            path,
+            json,
+            ai,
+            model,
+        } => match diagnose(&path) {
+            Ok(mut report) => {
+                if ai {
+                    match intelligence::explain_with_ollama(&report.findings, &model) {
+                        Ok(explanation) => report.ai_explanation = Some(explanation),
+                        Err(error) => {
+                            eprintln!("Local AI explanation unavailable: {error}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
                 if json {
                     match serde_json::to_string_pretty(&report) {
                         Ok(output) => println!("{output}"),
