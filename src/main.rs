@@ -1,7 +1,8 @@
+mod npm_semver;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -186,6 +187,47 @@ fn combined_dependency_names(value: &Value) -> BTreeSet<String> {
     names
 }
 
+fn declared_dependency_specs(value: &Value) -> BTreeMap<String, String> {
+    let mut specs = BTreeMap::new();
+
+    for section in [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ] {
+        if let Some(dependencies) = value.get(section).and_then(Value::as_object) {
+            for (name, specification) in dependencies {
+                if let Some(specification) = specification.as_str() {
+                    specs.insert(name.clone(), specification.to_string());
+                }
+            }
+        }
+    }
+
+    specs
+}
+
+fn locked_dependency_version<'a>(
+    lock: &'a Value,
+    lock_version: u64,
+    name: &str,
+) -> Option<&'a str> {
+    if lock_version >= 2 {
+        let package_path = format!("node_modules/{name}");
+
+        lock.get("packages")?
+            .get(package_path.as_str())?
+            .get("version")?
+            .as_str()
+    } else {
+        lock.get("dependencies")?
+            .get(name)?
+            .get("version")?
+            .as_str()
+    }
+}
+
 fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
     let lockfiles = [
         "package-lock.json",
@@ -300,6 +342,7 @@ fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
     };
 
     let declared = combined_dependency_names(&manifest);
+    let specs = declared_dependency_specs(&manifest);
     let lock_version = lock
         .get("lockfileVersion")
         .and_then(Value::as_u64)
@@ -361,17 +404,78 @@ fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
         }
     }
 
-    add_finding(
-        findings,
-        Severity::Info,
-        "dependencies",
-        "npm dependencies match the lockfile",
-        format!(
-            "Checked {} declared dependency names against package-lock.json (lockfile version {lock_version}).",
-            declared.len()
-        ),
-        "No action required.",
-    );
+    let mut mismatches = Vec::new();
+    let mut unsupported = Vec::new();
+    let mut unresolved = Vec::new();
+    let mut checked = 0usize;
+
+    for (name, range) in &specs {
+        let Some(locked_version) = locked_dependency_version(&lock, lock_version, name) else {
+            unresolved.push(name.clone());
+            continue;
+        };
+
+        match crate::npm_semver::satisfies(locked_version, range) {
+            crate::npm_semver::RangeResult::Matches => checked += 1,
+            crate::npm_semver::RangeResult::DoesNotMatch => {
+                mismatches.push(format!("{name}: declared {range}, locked {locked_version}"));
+            }
+            crate::npm_semver::RangeResult::Unsupported(reason) => {
+                unsupported.push(format!("{name}: {range} ({reason})"));
+            }
+        }
+    }
+
+    if !mismatches.is_empty() {
+        add_finding(
+            findings,
+            Severity::Warning,
+            "dependencies",
+            "npm dependency version mismatches",
+            mismatches.join("; "),
+            "Review the declared ranges and resolved versions. Run npm install if the lockfile needs updating.",
+        );
+    }
+
+    if !unsupported.is_empty() {
+        add_finding(
+            findings,
+            Severity::Info,
+            "dependencies",
+            "Some npm dependency ranges could not be evaluated",
+            unsupported.join("; "),
+            "Review these ranges manually. DEVKIT does not yet support every npm semver syntax or dependency protocol.",
+        );
+    }
+
+    if !unresolved.is_empty() {
+        add_finding(
+            findings,
+            Severity::Info,
+            "dependencies",
+            "Resolved npm dependency versions unavailable",
+            format!(
+                "Could not find a resolved version for: {}.",
+                unresolved.join(", ")
+            ),
+            "Check the corresponding package records in package-lock.json.",
+        );
+    }
+
+    if mismatches.is_empty() && unsupported.is_empty() && unresolved.is_empty() {
+        add_finding(
+            findings,
+            Severity::Info,
+            "dependencies",
+            "npm dependencies match the lockfile",
+            format!(
+                "Checked {} declared dependency names and {} resolved version ranges against package-lock.json (lockfile version {lock_version}).",
+                declared.len(),
+                checked
+            ),
+            "No action required.",
+        );
+    }
 }
 
 fn run_git(root: &Path, args: &[&str]) -> Option<String> {
@@ -721,7 +825,7 @@ mod tests {
         .unwrap();
         fs::write(
             path.join("package-lock.json"),
-            r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"react":"^18.0.0"}}}}"#,
+            r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"react":"^18.0.0"}},"node_modules/react":{"version":"18.2.0"}}}"#,
         )
         .unwrap();
 
@@ -746,7 +850,7 @@ mod tests {
         .unwrap();
         fs::write(
             path.join("package-lock.json"),
-            r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"react":"^18.0.0"}}}}"#,
+            r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"react":"^18.0.0"}},"node_modules/react":{"version":"18.2.0"}}}"#,
         )
         .unwrap();
 
@@ -757,6 +861,62 @@ mod tests {
             findings
                 .iter()
                 .any(|finding| { finding.title == "npm dependencies match the lockfile" })
+        );
+
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn detects_npm_dependency_version_mismatch() {
+        let path = test_directory("npm-version-mismatch");
+        fs::write(
+            path.join("package.json"),
+            r#"{"dependencies":{"react":"^18.0.0"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            path.join("package-lock.json"),
+            r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"react":"^18.0.0"}},"node_modules/react":{"version":"19.0.0"}}}"#,
+        )
+        .unwrap();
+
+        let mut findings = Vec::new();
+        check_node_dependency_integrity(&path, &mut findings);
+
+        assert!(findings.iter().any(|finding| {
+            finding.title == "npm dependency version mismatches"
+                && finding.detail.contains("react")
+                && finding.detail.contains("19.0.0")
+        }));
+
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn reports_unsupported_npm_dependency_range() {
+        let path = test_directory("npm-unsupported-range");
+        fs::write(
+            path.join("package.json"),
+            r#"{"dependencies":{"react":"18.x"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            path.join("package-lock.json"),
+            r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"react":"18.x"}},"node_modules/react":{"version":"18.2.0"}}}"#,
+        )
+        .unwrap();
+
+        let mut findings = Vec::new();
+        check_node_dependency_integrity(&path, &mut findings);
+
+        assert!(findings.iter().any(|finding| {
+            finding.title == "Some npm dependency ranges could not be evaluated"
+        }));
+
+        assert!(
+            !findings
+                .iter()
+                .any(|finding| { finding.title == "npm dependency version mismatches" })
         );
 
         fs::remove_dir_all(path).unwrap();
