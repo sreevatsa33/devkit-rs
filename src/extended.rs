@@ -1,8 +1,9 @@
 use serde::Serialize;
 use serde_json::Value;
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 pub struct ExtraFinding {
     pub warning: bool,
@@ -26,6 +27,41 @@ fn finding(
         detail,
         recommendation: recommendation.to_string(),
     }
+}
+
+fn listener_process(port: u16) -> Option<(u32, String)> {
+    let output = Command::new("lsof")
+        .args(["-nP"])
+        .arg(format!("-iTCP:{port}"))
+        .args(["-sTCP:LISTEN", "-t"])
+        .output()
+        .ok()?;
+
+    let pid = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .parse::<u32>()
+        .ok()?;
+
+    let name = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .ok()
+        .filter(|result| result.status.success())
+        .map(|result| String::from_utf8_lossy(&result.stdout).trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
+
+    Some((pid, name))
+}
+
+fn service_reachable(port: u16) -> bool {
+    TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(150),
+    )
+    .is_ok()
 }
 
 pub fn run(root: &Path) -> Vec<ExtraFinding> {
@@ -109,6 +145,152 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
                         "Install Node.js and ensure it is available in PATH.",
                     )),
                 }
+        }
+    }
+
+    let package_path = root.join("package.json");
+    if let Ok(text) = std::fs::read_to_string(&package_path)
+        && let Ok(manifest) = serde_json::from_str::<Value>(&text)
+        && let Some(scripts) = manifest.get("scripts").and_then(Value::as_object)
+    {
+        let available: Vec<&str> = ["dev", "build", "test", "lint"]
+            .iter()
+            .copied()
+            .filter(|name| scripts.contains_key(*name))
+            .collect();
+
+        let missing: Vec<&str> = ["build", "test", "lint"]
+            .iter()
+            .copied()
+            .filter(|name| !scripts.contains_key(*name))
+            .collect();
+
+        findings.push(finding(
+            false,
+            "build",
+            "npm project scripts inspected",
+            format!(
+                "Available common scripts: {}. Missing common scripts: {}.",
+                if available.is_empty() {
+                    "none".to_string()
+                } else {
+                    available.join(", ")
+                },
+                if missing.is_empty() {
+                    "none".to_string()
+                } else {
+                    missing.join(", ")
+                }
+            ),
+            "Add build, test, and lint scripts where they are relevant to the project.",
+        ));
+    }
+
+    let tsconfig = root.join("tsconfig.json");
+    if tsconfig.exists() {
+        match std::fs::read_to_string(&tsconfig)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        {
+            Some(config) => {
+                if config
+                    .get("compilerOptions")
+                    .and_then(|options| options.get("strict"))
+                    == Some(&Value::Bool(false))
+                {
+                    findings.push(finding(
+                        true,
+                        "configuration",
+                        "TypeScript strict mode is disabled",
+                        "tsconfig.json explicitly sets compilerOptions.strict to false."
+                            .to_string(),
+                        "Consider enabling strict mode and resolving the resulting type errors.",
+                    ));
+                } else {
+                    findings.push(finding(
+                        false,
+                        "configuration",
+                        "TypeScript configuration is valid JSON",
+                        "tsconfig.json was parsed successfully.".to_string(),
+                        "No action required.",
+                    ));
+                }
+            }
+            None => findings.push(finding(
+                true,
+                "configuration",
+                "TypeScript configuration could not be parsed",
+                "tsconfig.json exists but is not valid JSON.".to_string(),
+                "Correct the JSON syntax in tsconfig.json.",
+            )),
+        }
+    }
+
+    if root.join(".git").exists() && !root.join(".gitignore").exists() {
+        findings.push(finding(
+            true,
+            "configuration",
+            "Git repository has no root .gitignore",
+            "A Git repository was detected without a root .gitignore file.".to_string(),
+            "Add appropriate ignore rules for build output, dependencies, local configuration, and secrets.",
+        ));
+    }
+
+    let has_dockerfile = ["Dockerfile", "dockerfile", "Containerfile"]
+        .iter()
+        .any(|name| root.join(name).exists());
+
+    if has_dockerfile {
+        match Command::new("docker").arg("--version").output() {
+            Ok(output) if output.status.success() => findings.push(finding(
+                false,
+                "build",
+                "Container tooling is available",
+                "A container build file and Docker CLI were detected.".to_string(),
+                "No action required.",
+            )),
+            _ => findings.push(finding(
+                true,
+                "build",
+                "Container build file detected but Docker is unavailable",
+                "A Dockerfile or Containerfile exists, but docker --version failed.".to_string(),
+                "Install Docker or make the Docker CLI available in PATH.",
+            )),
+        }
+    }
+
+    let service_ports = [
+        (3000, "development server"),
+        (3001, "development server"),
+        (4000, "application server"),
+        (5000, "application server"),
+        (5173, "Vite development server"),
+        (8000, "application server"),
+        (8080, "HTTP service"),
+        (5432, "PostgreSQL"),
+        (6379, "Redis"),
+        (27017, "MongoDB"),
+    ];
+
+    for (port, service) in service_ports {
+        if service_reachable(port) {
+            let process = listener_process(port);
+            let detail = match process {
+                Some((pid, name)) => format!(
+                    "{service} is accepting TCP connections on 127.0.0.1:{port}. Process: {name}; PID: {pid}."
+                ),
+                None => format!(
+                    "{service} is accepting TCP connections on 127.0.0.1:{port}, but its owning process could not be identified."
+                ),
+            };
+
+            findings.push(finding(
+                false,
+                "services",
+                "Local service is responding",
+                detail,
+                "No action required unless this service is unexpected.",
+            ));
         }
     }
 
