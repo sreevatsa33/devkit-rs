@@ -64,6 +64,19 @@ fn service_reachable(port: u16) -> bool {
     .is_ok()
 }
 
+fn conventional_port_usage(port: u16) -> Option<&'static str> {
+    match port {
+        3000 | 3001 => Some("commonly used by development servers"),
+        4000 | 5000 | 8000 => Some("commonly used by application servers"),
+        5173 => Some("commonly used by Vite development servers"),
+        8080 => Some("commonly used by HTTP services"),
+        5432 => Some("commonly used by PostgreSQL"),
+        6379 => Some("commonly used by Redis"),
+        27017 => Some("commonly used by MongoDB"),
+        _ => None,
+    }
+}
+
 pub fn run(root: &Path) -> Vec<ExtraFinding> {
     let mut findings = Vec::new();
 
@@ -72,7 +85,7 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
     {
         let mut missing = Vec::new();
 
-        for section in ["dependencies", "devDependencies", "optionalDependencies"] {
+        for section in ["dependencies", "devDependencies"] {
             if let Some(dependencies) = manifest.get(section).and_then(Value::as_object) {
                 for name in dependencies.keys() {
                     if !root.join("node_modules").join(name).exists() {
@@ -83,15 +96,12 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
         }
 
         if missing.is_empty() {
-            if manifest.get("dependencies").is_some()
-                || manifest.get("devDependencies").is_some()
-                || manifest.get("optionalDependencies").is_some()
-            {
+            if manifest.get("dependencies").is_some() || manifest.get("devDependencies").is_some() {
                 findings.push(finding(
                     false,
                     "dependencies",
-                    "Declared npm packages are installed",
-                    "All checked direct dependencies were found in node_modules.".to_string(),
+                    "Required npm packages are installed",
+                    "All checked required direct dependencies were found in node_modules. Optional dependencies were not evaluated.".to_string(),
                     "No action required.",
                 ));
             }
@@ -99,7 +109,7 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
             findings.push(finding(
                 true,
                 "dependencies",
-                "Declared npm packages are missing locally",
+                "Required npm packages are missing locally",
                 format!("Missing packages: {}.", missing.join(", ")),
                 "Run npm install and inspect any installation errors.",
             ));
@@ -259,37 +269,29 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
         }
     }
 
-    let service_ports = [
-        (3000, "development server"),
-        (3001, "development server"),
-        (4000, "application server"),
-        (5000, "application server"),
-        (5173, "Vite development server"),
-        (8000, "application server"),
-        (8080, "HTTP service"),
-        (5432, "PostgreSQL"),
-        (6379, "Redis"),
-        (27017, "MongoDB"),
-    ];
+    let monitored_ports = [3000, 3001, 4000, 5000, 5173, 8000, 8080, 5432, 6379, 27017];
 
-    for (port, service) in service_ports {
+    for port in monitored_ports {
         if service_reachable(port) {
-            let process = listener_process(port);
-            let detail = match process {
-                Some((pid, name)) => format!(
-                    "{service} is accepting TCP connections on 127.0.0.1:{port}. Process: {name}; PID: {pid}."
-                ),
-                None => format!(
-                    "{service} is accepting TCP connections on 127.0.0.1:{port}, but its owning process could not be identified."
-                ),
+            let process_detail = match listener_process(port) {
+                Some((pid, name)) => format!(" Process: {name}; PID: {pid}."),
+                None => " The owning process could not be identified.".to_string(),
             };
+
+            let convention_detail = conventional_port_usage(port)
+                .map(|usage| format!(" This port is {usage}."))
+                .unwrap_or_default();
+
+            let detail = format!(
+                "A TCP connection to 127.0.0.1:{port} succeeded.{process_detail}{convention_detail} The application protocol and service identity were not verified."
+            );
 
             findings.push(finding(
                 false,
                 "services",
-                "Local service is responding",
+                "Local TCP listener detected",
                 detail,
-                "No action required unless this service is unexpected.",
+                "Verify that the listening process is expected if this port is in use.",
             ));
         }
     }
@@ -367,6 +369,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn identifies_conventional_port_usage_without_claiming_service_identity() {
+        assert_eq!(
+            conventional_port_usage(5432),
+            Some("commonly used by PostgreSQL")
+        );
+        assert_eq!(
+            conventional_port_usage(5173),
+            Some("commonly used by Vite development servers")
+        );
+        assert_eq!(conventional_port_usage(4567), None);
+    }
+
+    #[test]
     fn detects_missing_installed_dependency() {
         let root = std::env::temp_dir().join(format!("devkit-extra-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -380,14 +395,52 @@ mod tests {
         assert!(
             findings
                 .iter()
-                .any(|item| item.title == "Declared npm packages are missing locally")
+                .any(|item| item.title == "Required npm packages are missing locally")
         );
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
+    fn does_not_report_missing_optional_dependencies() {
+        let root = std::env::temp_dir().join(format!("devkit-optional-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("node_modules").join("required-package")).unwrap();
+        std::fs::write(
+            root.join("package.json"),
+            r#"{"dependencies":{"required-package":"^1.0.0"},"optionalDependencies":{"optional-package":"^1.0.0"}}"#,
+        )
+        .unwrap();
+
+        let findings = run(&root);
+
+        assert!(
+            findings
+                .iter()
+                .any(|item| item.title == "Required npm packages are installed")
+        );
+        assert!(
+            !findings
+                .iter()
+                .any(|item| item.title == "Required npm packages are missing locally")
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn reports_port_availability() {
-        let results = ports(&[0]);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let results = ports(&[port]);
+
+        assert_eq!(results.len(), 1);
+        assert!(!results[0].available);
+
+        drop(listener);
+
+        let results = ports(&[port]);
+
         assert_eq!(results.len(), 1);
         assert!(results[0].available);
     }
