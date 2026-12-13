@@ -1,3 +1,4 @@
+mod extended;
 mod npm_semver;
 use clap::{Parser, Subcommand};
 use serde::Serialize;
@@ -23,6 +24,13 @@ enum Commands {
     Diagnose {
         #[arg(short, long, default_value = ".")]
         path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = "Check whether development ports are available")]
+    Ports {
+        #[arg(short, long)]
+        port: Vec<u16>,
         #[arg(long)]
         json: bool,
     },
@@ -658,6 +666,18 @@ fn diagnose(root: &Path) -> Result<DiagnosticReport, String> {
         ),
     }
 
+    findings.extend(extended::run(&root).into_iter().map(|finding| Finding {
+        severity: if finding.warning {
+            Severity::Warning
+        } else {
+            Severity::Info
+        },
+        category: finding.category,
+        title: finding.title,
+        detail: finding.detail,
+        recommendation: finding.recommendation,
+    }));
+
     Ok(DiagnosticReport {
         tool: "devkit".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -717,6 +737,28 @@ fn main() {
                 std::process::exit(1);
             }
         },
+        Commands::Ports { port, json } => {
+            let results = extended::ports(&port);
+            if json {
+                match serde_json::to_string_pretty(&results) {
+                    Ok(output) => println!("{output}"),
+                    Err(error) => {
+                        eprintln!("Could not serialize port report: {error}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                println!("DEVKIT PORT DIAGNOSTICS");
+                for result in results {
+                    let status = if result.available {
+                        "AVAILABLE"
+                    } else {
+                        "IN USE OR UNAVAILABLE"
+                    };
+                    println!("{}  {}", result.port, status);
+                }
+            }
+        }
     }
 }
 
