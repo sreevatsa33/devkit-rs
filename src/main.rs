@@ -1,3 +1,516 @@
+use clap::{Parser, Subcommand};
+use serde::Serialize;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Parser)]
+#[command(
+    name = "devkit",
+    version,
+    about = "A local-first developer utility toolkit"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    #[command(about = "Inspect a project and report potential development issues")]
+    Diagnose {
+        #[arg(short, long, default_value = ".")]
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Serialize)]
+struct Finding {
+    severity: Severity,
+    category: String,
+    title: String,
+    detail: String,
+    recommendation: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Severity {
+    Info,
+    Warning,
+}
+
+#[derive(Serialize)]
+struct DiagnosticReport {
+    tool: String,
+    version: String,
+    project_path: String,
+    project_types: Vec<String>,
+    findings: Vec<Finding>,
+}
+
+fn add_finding(
+    findings: &mut Vec<Finding>,
+    severity: Severity,
+    category: &str,
+    title: &str,
+    detail: String,
+    recommendation: &str,
+) {
+    findings.push(Finding {
+        severity,
+        category: category.to_string(),
+        title: title.to_string(),
+        detail,
+        recommendation: recommendation.to_string(),
+    });
+}
+
+fn exists(root: &Path, name: &str) -> bool {
+    root.join(name).exists()
+}
+
+fn has_dotnet_project(root: &Path) -> bool {
+    std::fs::read_dir(root)
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                let extension = entry
+                    .path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+
+                matches!(
+                    extension.as_str(),
+                    "csproj" | "fsproj" | "vbproj" | "sln" | "slnx"
+                )
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn first_version_line(stdout: &[u8], stderr: &[u8]) -> Option<String> {
+    let stdout = String::from_utf8_lossy(stdout);
+    let stderr = String::from_utf8_lossy(stderr);
+
+    stdout
+        .lines()
+        .chain(stderr.lines())
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
+fn command_version(program: &str, argument: &str) -> Option<String> {
+    let output = Command::new(program).arg(argument).output().ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    first_version_line(&output.stdout, &output.stderr)
+}
+
+fn check_runtime(findings: &mut Vec<Finding>, project_type: &str, program: &str, argument: &str) {
+    match command_version(program, argument) {
+        Some(version) => add_finding(
+            findings,
+            Severity::Info,
+            "runtime",
+            &format!("{project_type} runtime detected"),
+            version,
+            "No action required.",
+        ),
+        None => add_finding(
+            findings,
+            Severity::Warning,
+            "runtime",
+            &format!("{project_type} runtime not detected"),
+            format!("Could not execute `{program} {argument}` successfully."),
+            &format!("Install {project_type} or make sure `{program}` is available in PATH."),
+        ),
+    }
+}
+
+fn check_lockfile(
+    root: &Path,
+    findings: &mut Vec<Finding>,
+    project_type: &str,
+    lockfiles: &[&str],
+) {
+    let found = lockfiles.iter().find(|name| exists(root, name));
+
+    match found {
+        Some(name) => add_finding(
+            findings,
+            Severity::Info,
+            "dependencies",
+            &format!("{project_type} lockfile found"),
+            format!("Found {name}."),
+            "No action required.",
+        ),
+        None => add_finding(
+            findings,
+            Severity::Warning,
+            "dependencies",
+            &format!("{project_type} lockfile not found"),
+            format!("No recognized lockfile found for the {project_type} project."),
+            "If this project uses a lockfile, generate and commit it to improve reproducibility.",
+        ),
+    }
+}
+
+fn run_git(root: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn diagnose(root: &Path) -> Result<DiagnosticReport, String> {
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("Cannot access project path: {error}"))?;
+
+    if !root.is_dir() {
+        return Err("The supplied path is not a directory.".to_string());
+    }
+
+    let mut findings = Vec::new();
+    let mut project_types = BTreeSet::new();
+
+    let node = exists(&root, "package.json");
+    let rust = exists(&root, "Cargo.toml");
+    let python = exists(&root, "pyproject.toml")
+        || exists(&root, "requirements.txt")
+        || exists(&root, "Pipfile");
+    let go = exists(&root, "go.mod");
+    let java = exists(&root, "pom.xml")
+        || exists(&root, "build.gradle")
+        || exists(&root, "build.gradle.kts");
+    let dotnet = has_dotnet_project(&root);
+    let php = exists(&root, "composer.json");
+    let ruby = exists(&root, "Gemfile");
+
+    if node {
+        project_types.insert("Node.js".to_string());
+        check_runtime(&mut findings, "Node.js", "node", "--version");
+        check_lockfile(
+            &root,
+            &mut findings,
+            "Node.js",
+            &[
+                "package-lock.json",
+                "pnpm-lock.yaml",
+                "yarn.lock",
+                "bun.lock",
+                "bun.lockb",
+            ],
+        );
+        if !exists(&root, "node_modules") {
+            add_finding(
+                &mut findings,
+                Severity::Info,
+                "dependencies",
+                "Node.js dependencies directory not found",
+                "No node_modules directory exists at the project root.".to_string(),
+                "Run the package manager install command if dependencies are required.",
+            );
+        }
+    }
+
+    if rust {
+        project_types.insert("Rust".to_string());
+        check_runtime(&mut findings, "Rust", "rustc", "--version");
+        check_runtime(&mut findings, "Cargo", "cargo", "--version");
+        check_lockfile(&root, &mut findings, "Rust", &["Cargo.lock"]);
+    }
+
+    if python {
+        project_types.insert("Python".to_string());
+        let runtime = command_version("python3", "--version")
+            .or_else(|| command_version("python", "--version"));
+
+        match runtime {
+            Some(version) => add_finding(
+                &mut findings,
+                Severity::Info,
+                "runtime",
+                "Python runtime detected",
+                version,
+                "No action required.",
+            ),
+            None => add_finding(
+                &mut findings,
+                Severity::Warning,
+                "runtime",
+                "Python runtime not detected",
+                "Neither python3 nor python could be executed successfully.".to_string(),
+                "Install Python and ensure it is available in PATH.",
+            ),
+        }
+
+        if exists(&root, "pyproject.toml") {
+            check_lockfile(
+                &root,
+                &mut findings,
+                "Python",
+                &["uv.lock", "poetry.lock", "Pipfile.lock"],
+            );
+        }
+    }
+
+    if go {
+        project_types.insert("Go".to_string());
+        check_runtime(&mut findings, "Go", "go", "version");
+        check_lockfile(&root, &mut findings, "Go", &["go.sum"]);
+    }
+
+    if java {
+        project_types.insert("Java".to_string());
+        check_runtime(&mut findings, "Java", "java", "-version");
+    }
+
+    if dotnet {
+        project_types.insert(".NET".to_string());
+        check_runtime(&mut findings, ".NET", "dotnet", "--version");
+    }
+
+    if php {
+        project_types.insert("PHP".to_string());
+        check_runtime(&mut findings, "PHP", "php", "--version");
+        check_lockfile(&root, &mut findings, "PHP", &["composer.lock"]);
+    }
+
+    if ruby {
+        project_types.insert("Ruby".to_string());
+        check_runtime(&mut findings, "Ruby", "ruby", "--version");
+        check_lockfile(&root, &mut findings, "Ruby", &["Gemfile.lock"]);
+    }
+
+    if project_types.is_empty() {
+        add_finding(
+            &mut findings,
+            Severity::Info,
+            "project",
+            "No recognized project manifest found",
+            "The directory does not contain a supported project manifest at its root.".to_string(),
+            "Run the command from a project root containing a supported manifest.",
+        );
+    } else {
+        add_finding(
+            &mut findings,
+            Severity::Info,
+            "project",
+            "Project manifests detected",
+            project_types.iter().cloned().collect::<Vec<_>>().join(", "),
+            "No action required.",
+        );
+    }
+
+    match run_git(&root, &["rev-parse", "--is-inside-work-tree"]) {
+        Some(result) if result == "true" => {
+            let changes = run_git(&root, &["status", "--short"]).unwrap_or_default();
+
+            if changes.is_empty() {
+                add_finding(
+                    &mut findings,
+                    Severity::Info,
+                    "git",
+                    "Git working tree clean",
+                    "No tracked or untracked changes were reported.".to_string(),
+                    "No action required.",
+                );
+            } else {
+                let count = changes.lines().count();
+                add_finding(
+                    &mut findings,
+                    Severity::Warning,
+                    "git",
+                    "Git working tree has changes",
+                    format!("{count} changed or untracked entries detected."),
+                    "Review `git status` before committing or switching branches.",
+                );
+            }
+        }
+        _ => add_finding(
+            &mut findings,
+            Severity::Info,
+            "git",
+            "Git repository not detected",
+            "The inspected directory is not inside a Git working tree.".to_string(),
+            "Initialize Git if version control is intended for this project.",
+        ),
+    }
+
+    Ok(DiagnosticReport {
+        tool: "devkit".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        project_path: root.display().to_string(),
+        project_types: project_types.into_iter().collect(),
+        findings,
+    })
+}
+
+fn print_report(report: &DiagnosticReport) {
+    println!("\nDEVKIT DIAGNOSTICS");
+    println!("Project: {}", report.project_path);
+    println!(
+        "Detected: {}",
+        if report.project_types.is_empty() {
+            "Unknown".to_string()
+        } else {
+            report.project_types.join(", ")
+        }
+    );
+    println!("\nFINDINGS");
+
+    for finding in &report.findings {
+        let severity = match finding.severity {
+            Severity::Info => "INFO",
+            Severity::Warning => "WARN",
+        };
+
+        println!("\n[{severity}] {}", finding.title);
+        println!("  {}", finding.detail);
+        println!("  Recommendation: {}", finding.recommendation);
+    }
+
+    println!("\n{} findings reported.\n", report.findings.len());
+}
+
 fn main() {
-    println!("Hello, world!");
+    let cli = Cli::parse();
+
+    match cli.command {
+        Commands::Diagnose { path, json } => match diagnose(&path) {
+            Ok(report) => {
+                if json {
+                    match serde_json::to_string_pretty(&report) {
+                        Ok(output) => println!("{output}"),
+                        Err(error) => {
+                            eprintln!("Could not serialize diagnostic report: {error}");
+                            std::process::exit(1);
+                        }
+                    }
+                } else {
+                    print_report(&report);
+                }
+            }
+            Err(error) => {
+                eprintln!("Diagnosis failed: {error}");
+                std::process::exit(1);
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+
+    fn test_directory(name: &str) -> PathBuf {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("devkit-test-{}-{name}-{id}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn detects_rust_project() {
+        let path = test_directory("rust");
+        fs::write(
+            path.join("Cargo.toml"),
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+
+        let report = diagnose(&path).unwrap();
+
+        assert!(report.project_types.contains(&"Rust".to_string()));
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.title == "Rust lockfile not found")
+        );
+
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn detects_node_project_and_lockfile() {
+        let path = test_directory("node");
+        fs::write(path.join("package.json"), "{\"name\":\"sample\"}").unwrap();
+        fs::write(path.join("package-lock.json"), "{}").unwrap();
+
+        let report = diagnose(&path).unwrap();
+
+        assert!(report.project_types.contains(&"Node.js".to_string()));
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.title == "Node.js lockfile found")
+        );
+
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn identifies_unknown_project() {
+        let path = test_directory("unknown");
+
+        let report = diagnose(&path).unwrap();
+
+        assert!(report.project_types.is_empty());
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.title == "No recognized project manifest found")
+        );
+
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn reads_version_from_stderr() {
+        let version = first_version_line(b"", br#"openjdk version "21.0.1""#);
+
+        assert_eq!(version.as_deref(), Some("openjdk version \"21.0.1\""));
+    }
+
+    #[test]
+    fn detects_dotnet_solution_file() {
+        let path = test_directory("dotnet");
+        fs::write(path.join("Sample.sln"), "").unwrap();
+
+        assert!(has_dotnet_project(&path));
+
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_nonexistent_directory() {
+        let path = std::env::temp_dir().join(format!("devkit-missing-{}", std::process::id()));
+
+        assert!(diagnose(&path).is_err());
+    }
 }
