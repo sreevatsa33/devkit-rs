@@ -559,6 +559,38 @@ fn run_git(root: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+fn add_git_status_finding(findings: &mut Vec<Finding>, changes: Option<String>) {
+    match changes {
+        Some(changes) if changes.is_empty() => add_finding(
+            findings,
+            Severity::Info,
+            "git",
+            "Git working tree clean",
+            "No tracked or untracked changes were reported.".to_string(),
+            "No action required.",
+        ),
+        Some(changes) => {
+            let count = changes.lines().count();
+            add_finding(
+                findings,
+                Severity::Warning,
+                "git",
+                "Git working tree has changes",
+                format!("{count} changed or untracked entries detected."),
+                "Review `git status` before committing or switching branches.",
+            );
+        }
+        None => add_finding(
+            findings,
+            Severity::Warning,
+            "git",
+            "Git working tree status unavailable",
+            "The Git repository was detected, but `git status --short` failed. The working-tree state is unknown.".to_string(),
+            "Check that Git is available and that the repository can be inspected with `git status`.",
+        ),
+    }
+}
+
 fn diagnose(root: &Path) -> Result<DiagnosticReport, String> {
     let root = root
         .canonicalize()
@@ -691,28 +723,8 @@ fn diagnose(root: &Path) -> Result<DiagnosticReport, String> {
 
     match run_git(&root, &["rev-parse", "--is-inside-work-tree"]) {
         Some(result) if result == "true" => {
-            let changes = run_git(&root, &["status", "--short"]).unwrap_or_default();
-
-            if changes.is_empty() {
-                add_finding(
-                    &mut findings,
-                    Severity::Info,
-                    "git",
-                    "Git working tree clean",
-                    "No tracked or untracked changes were reported.".to_string(),
-                    "No action required.",
-                );
-            } else {
-                let count = changes.lines().count();
-                add_finding(
-                    &mut findings,
-                    Severity::Warning,
-                    "git",
-                    "Git working tree has changes",
-                    format!("{count} changed or untracked entries detected."),
-                    "Review `git status` before committing or switching branches.",
-                );
-            }
+            let changes = run_git(&root, &["status", "--short"]);
+            add_git_status_finding(&mut findings, changes);
         }
         _ => add_finding(
             &mut findings,
@@ -1292,6 +1304,37 @@ mod tests {
         );
 
         fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn failed_git_status_is_not_reported_as_clean() {
+        let mut findings = Vec::new();
+
+        add_git_status_finding(&mut findings, None);
+
+        assert!(
+            findings
+                .iter()
+                .any(|finding| { finding.title == "Git working tree status unavailable" })
+        );
+        assert!(
+            !findings
+                .iter()
+                .any(|finding| { finding.title == "Git working tree clean" })
+        );
+    }
+
+    #[test]
+    fn empty_git_status_reports_clean_working_tree() {
+        let mut findings = Vec::new();
+
+        add_git_status_finding(&mut findings, Some(String::new()));
+
+        assert!(
+            findings
+                .iter()
+                .any(|finding| { finding.title == "Git working tree clean" })
+        );
     }
 
     #[test]
