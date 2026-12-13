@@ -1,1 +1,14 @@
-/target
+
+/target/
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example
+*.log
+.vscode/
+.idea/
+dist/*
+!dist/.gitkeep
