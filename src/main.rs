@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -163,6 +164,216 @@ fn check_lockfile(
     }
 }
 
+fn dependency_names(value: Option<&Value>) -> BTreeSet<String> {
+    value
+        .and_then(Value::as_object)
+        .map(|dependencies| dependencies.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+fn combined_dependency_names(value: &Value) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+
+    for section in [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ] {
+        names.extend(dependency_names(value.get(section)));
+    }
+
+    names
+}
+
+fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
+    let lockfiles = [
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "bun.lock",
+        "bun.lockb",
+    ];
+
+    let found: Vec<&str> = lockfiles
+        .iter()
+        .copied()
+        .filter(|name| exists(root, name))
+        .collect();
+
+    if found.len() > 1 {
+        add_finding(
+            findings,
+            Severity::Warning,
+            "dependencies",
+            "Multiple Node.js lockfiles detected",
+            format!("Found: {}.", found.join(", ")),
+            "Choose one package manager and remove obsolete lockfiles after reviewing the project.",
+        );
+    }
+
+    if !exists(root, "package-lock.json") {
+        if found.is_empty() {
+            add_finding(
+                findings,
+                Severity::Warning,
+                "dependencies",
+                "Node.js lockfile not found",
+                "No recognized lockfile found for the Node.js project.".to_string(),
+                "Generate and commit a lockfile using the package manager selected for this project.",
+            );
+        } else {
+            add_finding(
+                findings,
+                Severity::Info,
+                "dependencies",
+                "Detailed lockfile audit not yet supported",
+                format!(
+                    "Detected {}. The current integrity audit supports npm package-lock.json.",
+                    found.join(", ")
+                ),
+                "No integrity conclusion has been made for this lockfile format.",
+            );
+        }
+
+        return;
+    }
+
+    let manifest_text = match std::fs::read_to_string(root.join("package.json")) {
+        Ok(content) => content,
+        Err(error) => {
+            add_finding(
+                findings,
+                Severity::Warning,
+                "dependencies",
+                "Could not read package.json",
+                error.to_string(),
+                "Check that package.json exists and is readable.",
+            );
+            return;
+        }
+    };
+
+    let manifest: Value = match serde_json::from_str(&manifest_text) {
+        Ok(value) => value,
+        Err(error) => {
+            add_finding(
+                findings,
+                Severity::Warning,
+                "dependencies",
+                "Invalid package.json",
+                error.to_string(),
+                "Fix the JSON syntax in package.json before auditing dependencies.",
+            );
+            return;
+        }
+    };
+
+    let lock_text = match std::fs::read_to_string(root.join("package-lock.json")) {
+        Ok(content) => content,
+        Err(error) => {
+            add_finding(
+                findings,
+                Severity::Warning,
+                "dependencies",
+                "Could not read package-lock.json",
+                error.to_string(),
+                "Check that package-lock.json is readable.",
+            );
+            return;
+        }
+    };
+
+    let lock: Value = match serde_json::from_str(&lock_text) {
+        Ok(value) => value,
+        Err(error) => {
+            add_finding(
+                findings,
+                Severity::Warning,
+                "dependencies",
+                "Invalid package-lock.json",
+                error.to_string(),
+                "Regenerate the npm lockfile after checking the JSON syntax.",
+            );
+            return;
+        }
+    };
+
+    let declared = combined_dependency_names(&manifest);
+    let lock_version = lock
+        .get("lockfileVersion")
+        .and_then(Value::as_u64)
+        .unwrap_or(1);
+
+    let root_package = lock.get("packages").and_then(|packages| packages.get(""));
+    let precise_root = root_package.is_some();
+
+    let locked = if let Some(root_package) = root_package {
+        combined_dependency_names(root_package)
+    } else {
+        dependency_names(lock.get("dependencies"))
+    };
+
+    if !precise_root && lock_version >= 2 {
+        add_finding(
+            findings,
+            Severity::Warning,
+            "dependencies",
+            "Incomplete npm lockfile metadata",
+            format!(
+                "Lockfile version {lock_version} does not contain the expected root package record."
+            ),
+            "Regenerate package-lock.json with a compatible npm version.",
+        );
+        return;
+    }
+
+    let missing: Vec<String> = declared.difference(&locked).cloned().collect();
+
+    if !missing.is_empty() {
+        add_finding(
+            findings,
+            Severity::Warning,
+            "dependencies",
+            "Declared dependencies missing from npm lockfile",
+            format!("Missing from package-lock.json: {}.", missing.join(", ")),
+            "Run npm install and review the resulting package-lock.json changes.",
+        );
+        return;
+    }
+
+    if precise_root {
+        let undeclared: Vec<String> = locked.difference(&declared).cloned().collect();
+
+        if !undeclared.is_empty() {
+            add_finding(
+                findings,
+                Severity::Warning,
+                "dependencies",
+                "Undeclared root dependencies in npm lockfile",
+                format!(
+                    "Present in the lockfile root but absent from package.json: {}.",
+                    undeclared.join(", ")
+                ),
+                "Review the manifest and lockfile together, then regenerate the lockfile if needed.",
+            );
+            return;
+        }
+    }
+
+    add_finding(
+        findings,
+        Severity::Info,
+        "dependencies",
+        "npm dependencies match the lockfile",
+        format!(
+            "Checked {} declared dependency names against package-lock.json (lockfile version {lock_version}).",
+            declared.len()
+        ),
+        "No action required.",
+    );
+}
+
 fn run_git(root: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
         .arg("-C")
@@ -206,18 +417,7 @@ fn diagnose(root: &Path) -> Result<DiagnosticReport, String> {
     if node {
         project_types.insert("Node.js".to_string());
         check_runtime(&mut findings, "Node.js", "node", "--version");
-        check_lockfile(
-            &root,
-            &mut findings,
-            "Node.js",
-            &[
-                "package-lock.json",
-                "pnpm-lock.yaml",
-                "yarn.lock",
-                "bun.lock",
-                "bun.lockb",
-            ],
-        );
+        check_node_dependency_integrity(&root, &mut findings);
         if !exists(&root, "node_modules") {
             add_finding(
                 &mut findings,
@@ -458,7 +658,11 @@ mod tests {
     fn detects_node_project_and_lockfile() {
         let path = test_directory("node");
         fs::write(path.join("package.json"), "{\"name\":\"sample\"}").unwrap();
-        fs::write(path.join("package-lock.json"), "{}").unwrap();
+        fs::write(
+            path.join("package-lock.json"),
+            r#"{"lockfileVersion":3,"packages":{"":{}}}"#,
+        )
+        .unwrap();
 
         let report = diagnose(&path).unwrap();
 
@@ -467,7 +671,7 @@ mod tests {
             report
                 .findings
                 .iter()
-                .any(|finding| finding.title == "Node.js lockfile found")
+                .any(|finding| finding.title == "npm dependencies match the lockfile")
         );
 
         fs::remove_dir_all(path).unwrap();
@@ -503,6 +707,75 @@ mod tests {
         fs::write(path.join("Sample.sln"), "").unwrap();
 
         assert!(has_dotnet_project(&path));
+
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn detects_npm_dependencies_missing_from_lockfile() {
+        let path = test_directory("npm-missing");
+        fs::write(
+            path.join("package.json"),
+            r#"{"dependencies":{"react":"^18.0.0","lodash":"^4.0.0"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            path.join("package-lock.json"),
+            r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"react":"^18.0.0"}}}}"#,
+        )
+        .unwrap();
+
+        let mut findings = Vec::new();
+        check_node_dependency_integrity(&path, &mut findings);
+
+        assert!(findings.iter().any(|finding| {
+            finding.title == "Declared dependencies missing from npm lockfile"
+                && finding.detail.contains("lodash")
+        }));
+
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn detects_matching_npm_dependencies() {
+        let path = test_directory("npm-matching");
+        fs::write(
+            path.join("package.json"),
+            r#"{"dependencies":{"react":"^18.0.0"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            path.join("package-lock.json"),
+            r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"react":"^18.0.0"}}}}"#,
+        )
+        .unwrap();
+
+        let mut findings = Vec::new();
+        check_node_dependency_integrity(&path, &mut findings);
+
+        assert!(
+            findings
+                .iter()
+                .any(|finding| { finding.title == "npm dependencies match the lockfile" })
+        );
+
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn detects_invalid_npm_lockfile() {
+        let path = test_directory("npm-invalid");
+        fs::write(path.join("package.json"), r#"{"dependencies":{}}"#).unwrap();
+        fs::write(path.join("package-lock.json"), "{invalid").unwrap();
+
+        let mut findings = Vec::new();
+        check_node_dependency_integrity(&path, &mut findings);
+
+        assert!(
+            findings
+                .iter()
+                .any(|finding| { finding.title == "Invalid package-lock.json" })
+        );
 
         fs::remove_dir_all(path).unwrap();
     }
