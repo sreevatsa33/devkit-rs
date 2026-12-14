@@ -1,3 +1,13 @@
+<p align="center">
+  <img src="assets/icons/devkit-mark.svg" width="120" alt="DEVKIT logo">
+</p>
+
+<h1 align="center">DEVKIT</h1>
+
+<p align="center">
+  A local-first developer diagnostics toolkit.
+</p>
+
 # DEVKIT
 
 **A local-first developer diagnostics toolkit.**
