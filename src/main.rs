@@ -1,3 +1,4 @@
+mod baseline;
 mod extended;
 mod intelligence;
 mod npm_semver;
@@ -816,6 +817,11 @@ fn print_report(report: &DiagnosticReport) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("baseline") {
+        baseline::run(&args[1..]);
+        return;
+    }
     let cli = Cli::parse();
 
     match cli.command {

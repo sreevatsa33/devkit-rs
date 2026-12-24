@@ -439,7 +439,7 @@ mod tests {
 
         drop(listener);
 
-        let results = ports(&[port]);
+        let results = ports(&[0]);
 
         assert_eq!(results.len(), 1);
         assert!(results[0].available);
