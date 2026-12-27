@@ -1,46 +1,30 @@
+## Before You Start
 
-# Contributing to DEVKIT
+DEVKIT follows an issue-first contribution workflow.
 
-Thank you for your interest in contributing to DEVKIT.
+**Please do not begin implementing a feature, enhancement, or substantial bug fix before receiving approval from a maintainer.**
 
-## Development setup
+1. Open an issue describing the problem or proposed improvement.
+2. Wait for a maintainer to acknowledge the issue and confirm that the proposed work is within scope.
+3. If you intend to work on it, request assignment or explicit approval in the discussion.
+4. Begin implementation after the scope has been agreed upon.
 
-Requirements:
-- Rust stable toolchain
-- Cargo
-- Git
+Opening an issue does not automatically mean the proposed change will be accepted.
 
-Clone the repository:
+## Pull Request Policy
 
-```bash
-git clone https://github.com/sreevatsarajesh/devkit-rs.git
-cd devkit-rs
-cargo build
-```
+Pull requests are welcome for work that has been discussed and approved by a maintainer.
 
-## Before submitting changes
+- Link every pull request to its corresponding approved issue.
+- Keep changes focused on the agreed scope.
+- Unsolicited pull requests, particularly those introducing new features or architectural changes without prior discussion, may be closed without review.
+- Pull requests that significantly exceed the approved scope may be asked to be revised or closed.
+- Maintainers reserve the right to request changes, decline contributions, or close pull requests at their discretion.
 
-Run:
+Submitting a pull request does not guarantee that it will be merged.
 
-```bash
-cargo fmt --all -- --check
-cargo test --all-targets --all-features
-cargo clippy --all-targets --all-features -- -D warnings
-```
+## Maintainer Review
 
-## Contribution guidelines
+All contributions are subject to maintainer review.
 
-- Keep diagnostic results deterministic.
-- Prefer read-only inspection.
-- Never expose secret values.
-- Do not automatically modify inspected projects.
-- Do not execute remediation commands automatically.
-- Add tests for behavioral changes.
-- Document platform-specific behavior.
-- Keep documentation consistent with actual CLI behavior.
-
-## Pull requests
-
-Use focused changes, descriptive commit messages and clear explanations.
-
-Include relevant test results when submitting a pull request.
+Maintainers make the final decisions on project direction, implementation details, scope, and whether a contribution is accepted.
