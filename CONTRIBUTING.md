@@ -1,3 +1,5 @@
+Thank you for contributing to Devkit
+
 ## Before You Start
 
 DEVKIT follows an issue-first contribution workflow.
