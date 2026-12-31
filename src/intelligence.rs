@@ -57,7 +57,10 @@ fn suggested_command(finding: &Finding) -> Option<String> {
     } else if title.contains("working tree has changes") {
         Some("git status --short".to_string())
     } else if title.contains("environment files are tracked") {
-        Some("git ls-files .env .env.local .env.production".to_string())
+        Some(format!(
+            "git ls-files -- {}",
+            crate::extended::ENV_FILES.join(" ")
+        ))
     } else if title.contains("lockfile not found") && finding.category == "dependencies" {
         None
     } else if title.contains("docker is unavailable") {
@@ -156,6 +159,13 @@ fn dependency_explanation(warnings: &[&Finding]) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+fn clean_ollama_output(bytes: &[u8]) -> String {
+    let mut text =
+        strip_ansi_escapes::strip_str(String::from_utf8_lossy(bytes).replace('\t', "    "));
+    text.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+    text.trim().to_owned()
+}
+
 pub fn explain_with_ollama(findings: &[Finding], model: &str) -> Result<String, String> {
     if model.trim().is_empty() {
         return Err("Model name cannot be empty.".to_string());
@@ -203,10 +213,10 @@ pub fn explain_with_ollama(findings: &[Finding], model: &str) -> Result<String, 
         .map_err(|error| format!("Ollama process failed: {error}"))?;
 
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        return Err(clean_ollama_output(&output.stderr));
     }
 
-    let explanation = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let explanation = clean_ollama_output(&output.stdout);
 
     if explanation.is_empty() {
         return Err("Ollama returned an empty explanation.".to_string());
@@ -218,6 +228,15 @@ pub fn explain_with_ollama(findings: &[Finding], model: &str) -> Result<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleans_cursor_movements_and_preserves_readable_text() {
+        assert_eq!(
+            clean_ollama_output("he\x1b[3D\x1b[Kllo\r\n\t世界\x1b[0m".as_bytes()),
+            "hello\n    世界"
+        );
+        assert!(clean_ollama_output(b"\x1b[2D\x1b[K").is_empty());
+    }
 
     fn warning(category: &str, title: &str) -> Finding {
         Finding {

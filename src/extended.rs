@@ -29,10 +29,12 @@ fn finding(
     }
 }
 
-fn listener_process(port: u16) -> Option<(u32, String)> {
+fn listener_process(address: SocketAddr) -> Option<(u32, String)> {
+    let family = if address.is_ipv4() { 4 } else { 6 };
+    let port = address.port();
     let output = Command::new("lsof")
         .args(["-nP"])
-        .arg(format!("-iTCP:{port}"))
+        .arg(format!("-i{family}TCP:{port}"))
         .args(["-sTCP:LISTEN", "-t"])
         .output()
         .ok()?;
@@ -56,13 +58,27 @@ fn listener_process(port: u16) -> Option<(u32, String)> {
     Some((pid, name))
 }
 
-fn service_reachable(port: u16) -> bool {
-    TcpStream::connect_timeout(
-        &SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_millis(150),
-    )
-    .is_ok()
+fn reachable_loopbacks(port: u16) -> impl Iterator<Item = SocketAddr> {
+    [
+        SocketAddr::from(([127, 0, 0, 1], port)),
+        SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+    ]
+    .into_iter()
+    .filter(|address| TcpStream::connect_timeout(address, Duration::from_millis(150)).is_ok())
 }
+
+pub(crate) const ENV_FILES: &[&str] = &[
+    ".env",
+    ".env.local",
+    ".env.development",
+    ".env.development.local",
+    ".env.test",
+    ".env.test.local",
+    ".env.staging",
+    ".env.staging.local",
+    ".env.production",
+    ".env.production.local",
+];
 
 fn conventional_port_usage(port: u16) -> Option<&'static str> {
     match port {
@@ -272,8 +288,8 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
     let monitored_ports = [3000, 3001, 4000, 5000, 5173, 8000, 8080, 5432, 6379, 27017];
 
     for port in monitored_ports {
-        if service_reachable(port) {
-            let process_detail = match listener_process(port) {
+        for address in reachable_loopbacks(port) {
+            let process_detail = match listener_process(address) {
                 Some((pid, name)) => format!(" Process: {name}; PID: {pid}."),
                 None => " The owning process could not be identified.".to_string(),
             };
@@ -283,7 +299,7 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
                 .unwrap_or_default();
 
             let detail = format!(
-                "A TCP connection to 127.0.0.1:{port} succeeded.{process_detail}{convention_detail} The application protocol and service identity were not verified."
+                "A TCP connection to {address} succeeded.{process_detail}{convention_detail} The application protocol and service identity were not verified."
             );
 
             findings.push(finding(
@@ -296,24 +312,23 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
         }
     }
 
-    let sensitive_files = [
-        ".env",
-        ".env.local",
-        ".env.production",
-        ".env.development.local",
-    ];
-    let tracked: Vec<&str> = sensitive_files
+    let tracked = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z", "--"])
+        .args(ENV_FILES)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| output.stdout)
+        .unwrap_or_default();
+    let tracked: Vec<_> = ENV_FILES
         .iter()
         .copied()
         .filter(|name| {
-            Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args(["ls-files", "--error-unmatch", "--"])
-                .arg(name)
-                .output()
-                .map(|output| output.status.success())
-                .unwrap_or(false)
+            tracked
+                .split(|&byte| byte == 0)
+                .any(|path| path == name.as_bytes())
         })
         .collect();
 
@@ -325,7 +340,7 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
             format!("Tracked environment files: {}. Their contents were not read.", tracked.join(", ")),
             "Remove secrets from version control, rotate exposed credentials, and add appropriate environment files to .gitignore.",
         ));
-    } else if sensitive_files.iter().any(|name| root.join(name).exists()) {
+    } else if ENV_FILES.iter().any(|name| root.join(name).is_file()) {
         findings.push(finding(
             false,
             "security",
@@ -425,6 +440,42 @@ mod tests {
         );
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn detects_loopback_addresses() {
+        for host in ["127.0.0.1", "::1"] {
+            let listener = match TcpListener::bind((host, 0)) {
+                Ok(listener) => listener,
+                Err(_) if host == "::1" => continue,
+                Err(error) => panic!("{error}"),
+            };
+            let address = listener.local_addr().unwrap();
+            assert!(reachable_loopbacks(address.port()).any(|a| a == address));
+        }
+    }
+
+    #[test]
+    fn detects_tracked_test_environment_without_templates() {
+        let root = std::env::temp_dir().join(format!("devkit-env-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        for file in [".env.test", ".env.example", ".env.testing.txt"] {
+            std::fs::write(root.join(file), "private").unwrap();
+        }
+        for args in [vec!["init", "-q"], vec!["add", "-f", "."]] {
+            assert!(
+                Command::new("git")
+                    .current_dir(&root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let findings = run(&root);
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(findings.iter().any(|f| f.warning
+            && f.detail == "Tracked environment files: .env.test. Their contents were not read."));
     }
 
     #[test]
