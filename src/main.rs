@@ -240,6 +240,9 @@ fn locked_dependency_version<'a>(
     }
 }
 
+const MISSING_FROM_LOCKFILE: &str = "Declared dependencies missing from npm lockfile";
+const UNDECLARED_IN_MANIFEST: &str = "Undeclared root dependencies in npm lockfile";
+
 fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
     let lockfiles = [
         "package-lock.json",
@@ -418,7 +421,7 @@ fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
             findings,
             Severity::Warning,
             "dependencies",
-            "Declared dependencies missing from npm lockfile",
+            MISSING_FROM_LOCKFILE,
             format!("Missing from package-lock.json: {}.", missing.join(", ")),
             "Run npm install and review the resulting package-lock.json changes.",
         );
@@ -433,7 +436,7 @@ fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
                 findings,
                 Severity::Warning,
                 "dependencies",
-                "Undeclared root dependencies in npm lockfile",
+                UNDECLARED_IN_MANIFEST,
                 format!(
                     "Present in the lockfile root but absent from package.json: {}.",
                     undeclared.join(", ")

@@ -71,7 +71,7 @@ Choose an Ollama model:
 devkit diagnose --path ./my-project --ai --model qwen2.5:3b
 ```
 
-AI explanations require Ollama to be installed and available in PATH, with the selected model available locally.
+When a dependency is missing from the npm lockfile or appears only in its root dependencies, `--ai` uses the warning details and recommendations directly. For other warnings, install Ollama in PATH and make sure the selected model is available locally.
 
 ### Port diagnostics
 

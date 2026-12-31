@@ -136,6 +136,26 @@ pub fn build_issues(findings: &[Finding]) -> Vec<DiagnosticIssue> {
     issues
 }
 
+fn dependency_explanation(warnings: &[&Finding]) -> Option<String> {
+    let mismatch = warnings.iter().any(|finding| {
+        finding.category == "dependencies"
+            && matches!(
+                finding.title.as_str(),
+                crate::MISSING_FROM_LOCKFILE | crate::UNDECLARED_IN_MANIFEST
+            )
+    });
+    if !mismatch {
+        return None;
+    }
+
+    // Keep both directions intact, even when the same report has other warnings.
+    let lines = warnings
+        .iter()
+        .map(|finding| format!("- {} {}", finding.detail, finding.recommendation))
+        .collect::<Vec<_>>();
+    Some(lines.join("\n"))
+}
+
 pub fn explain_with_ollama(findings: &[Finding], model: &str) -> Result<String, String> {
     if model.trim().is_empty() {
         return Err("Model name cannot be empty.".to_string());
@@ -148,6 +168,10 @@ pub fn explain_with_ollama(findings: &[Finding], model: &str) -> Result<String, 
 
     if relevant.is_empty() {
         return Ok("No warning findings require explanation.".to_string());
+    }
+
+    if let Some(explanation) = dependency_explanation(&relevant) {
+        return Ok(explanation);
     }
 
     let report = serde_json::to_string(&relevant)
@@ -203,6 +227,26 @@ mod tests {
             detail: "test detail".to_string(),
             recommendation: "Review the issue.".to_string(),
         }
+    }
+
+    #[test]
+    fn dependency_explanation_preserves_unrelated_warnings() {
+        let mismatch = warning("dependencies", crate::MISSING_FROM_LOCKFILE);
+        let runtime = Finding {
+            detail: "Neither python3 nor python could be executed successfully.".into(),
+            recommendation: "Install Python and ensure it is available in PATH.".into(),
+            ..warning("runtime", "Python runtime not detected")
+        };
+
+        let explanation = dependency_explanation(&[&mismatch, &runtime]).unwrap();
+        assert!(explanation.contains(&runtime.detail));
+        assert!(explanation.contains(&runtime.recommendation));
+    }
+
+    #[test]
+    fn unrelated_dependency_warnings_do_not_trigger_the_fallback() {
+        let other = warning("dependencies", "Declared npm packages are missing locally");
+        assert!(dependency_explanation(&[&other]).is_none());
     }
 
     #[test]
