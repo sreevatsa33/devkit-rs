@@ -1,7 +1,8 @@
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::collections::HashSet;
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -91,6 +92,82 @@ fn conventional_port_usage(port: u16) -> Option<&'static str> {
         27017 => Some("commonly used by MongoDB"),
         _ => None,
     }
+}
+
+const MAX_TSCONFIG_EXTENDS_DEPTH: usize = 32;
+
+fn resolve_extends_path(base_dir: &Path, extends_value: &str) -> Option<PathBuf> {
+    let trimmed = extends_value.trim();
+    if trimmed.is_empty() || !Path::new(trimmed).is_relative() {
+        return None;
+    }
+
+    let candidate = base_dir.join(trimmed);
+    if candidate.is_file() {
+        return Some(candidate);
+    }
+
+    if candidate.extension().is_none() {
+        let with_json = base_dir.join(format!("{trimmed}.json"));
+        if with_json.is_file() {
+            return Some(with_json);
+        }
+    }
+
+    if candidate.is_dir() {
+        let dir_tsconfig = candidate.join("tsconfig.json");
+        if dir_tsconfig.is_file() {
+            return Some(dir_tsconfig);
+        }
+    }
+
+    None
+}
+
+fn resolve_tsconfig_compiler_options(
+    path: &Path,
+    config: &Value,
+    active: &mut HashSet<PathBuf>,
+    depth: usize,
+) -> Map<String, Value> {
+    let mut merged = Map::new();
+    if depth >= MAX_TSCONFIG_EXTENDS_DEPTH {
+        return merged;
+    }
+
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !active.insert(canonical.clone()) {
+        return merged;
+    }
+
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let extends_entries: Vec<&str> = match config.get("extends") {
+        Some(Value::String(single)) => vec![single.as_str()],
+        Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+
+    for entry in extends_entries {
+        if let Some(parent_path) = resolve_extends_path(base_dir, entry)
+            && let Ok(text) = std::fs::read_to_string(&parent_path)
+            && let Ok(parent_config) = serde_json::from_str::<Value>(&text)
+        {
+            let parent_options =
+                resolve_tsconfig_compiler_options(&parent_path, &parent_config, active, depth + 1);
+            for (key, value) in parent_options {
+                merged.insert(key, value);
+            }
+        }
+    }
+
+    if let Some(own_options) = config.get("compilerOptions").and_then(Value::as_object) {
+        for (key, value) in own_options {
+            merged.insert(key.clone(), value.clone());
+        }
+    }
+
+    active.remove(&canonical);
+    merged
 }
 
 pub fn run(root: &Path) -> Vec<ExtraFinding> {
@@ -219,17 +296,27 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         {
             Some(config) => {
-                if config
+                let direct_strict = config
                     .get("compilerOptions")
                     .and_then(|options| options.get("strict"))
-                    == Some(&Value::Bool(false))
-                {
+                    .cloned();
+                let mut active = HashSet::new();
+                let resolved_options =
+                    resolve_tsconfig_compiler_options(&tsconfig, &config, &mut active, 0);
+
+                if resolved_options.get("strict") == Some(&Value::Bool(false)) {
+                    let detail = if direct_strict == Some(Value::Bool(false)) {
+                        "tsconfig.json explicitly sets compilerOptions.strict to false.".to_string()
+                    } else {
+                        "tsconfig.json inherits compilerOptions.strict: false via extends."
+                            .to_string()
+                    };
+
                     findings.push(finding(
                         true,
                         "configuration",
                         "TypeScript strict mode is disabled",
-                        "tsconfig.json explicitly sets compilerOptions.strict to false."
-                            .to_string(),
+                        detail,
                         "Consider enabling strict mode and resolving the resulting type errors.",
                     ));
                 } else {
@@ -500,5 +587,145 @@ mod tests {
     fn removes_duplicate_port_checks() {
         let results = ports(&[0, 0]);
         assert_eq!(results.len(), 1);
+    }
+
+    fn temp_fixture_dir(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("devkit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn detects_inherited_strict_false_from_tsconfig_extends() {
+        let root = temp_fixture_dir("tsconfig-d06");
+        std::fs::write(
+            root.join("tsconfig.base.json"),
+            r#"{"compilerOptions":{"strict":false}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{"extends":"./tsconfig.base.json"}"#,
+        )
+        .unwrap();
+
+        let findings = run(&root);
+        let strict_finding = findings
+            .iter()
+            .find(|item| item.title == "TypeScript strict mode is disabled");
+
+        assert!(strict_finding.is_some());
+        assert!(strict_finding.unwrap().warning);
+        assert_eq!(
+            strict_finding.unwrap().detail,
+            "tsconfig.json inherits compilerOptions.strict: false via extends."
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn allows_root_tsconfig_to_override_inherited_strict_false() {
+        let root = temp_fixture_dir("tsconfig-override");
+        std::fs::write(
+            root.join("tsconfig.base.json"),
+            r#"{"compilerOptions":{"strict":false}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{"extends":"./tsconfig.base.json","compilerOptions":{"strict":true}}"#,
+        )
+        .unwrap();
+
+        let findings = run(&root);
+
+        assert!(
+            !findings
+                .iter()
+                .any(|item| item.title == "TypeScript strict mode is disabled")
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|item| item.title == "TypeScript configuration is valid JSON")
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn resolves_nested_relative_tsconfig_extends_chain() {
+        let root = temp_fixture_dir("tsconfig-nested");
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        std::fs::write(
+            root.join("shared").join("strict.json"),
+            r#"{"compilerOptions":{"strict":false}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("config").join("base.json"),
+            r#"{"extends":"../shared/strict"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{"extends":"./config/base.json"}"#,
+        )
+        .unwrap();
+
+        let findings = run(&root);
+        assert!(
+            findings
+                .iter()
+                .any(|item| item.title == "TypeScript strict mode is disabled")
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn handles_cyclic_tsconfig_extends_without_infinite_loop() {
+        let root = temp_fixture_dir("tsconfig-cycle");
+        std::fs::write(
+            root.join("tsconfig.base.json"),
+            r#"{"extends":"./tsconfig.json"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{"extends":"./tsconfig.base.json"}"#,
+        )
+        .unwrap();
+
+        let findings = run(&root);
+        assert!(
+            findings
+                .iter()
+                .any(|item| item.title == "TypeScript configuration is valid JSON")
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn preserves_valid_tsconfig_when_extends_target_is_missing() {
+        let root = temp_fixture_dir("tsconfig-missing-extends");
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{"extends":"@tsconfig/node20/tsconfig.json"}"#,
+        )
+        .unwrap();
+
+        let findings = run(&root);
+        assert!(
+            findings
+                .iter()
+                .any(|item| item.title == "TypeScript configuration is valid JSON")
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
