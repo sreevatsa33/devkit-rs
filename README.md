@@ -13,7 +13,7 @@ root files and checks for relevant tools on PATH.
 
 ## Install and try it
 
-**This README describes the unreleased 0.1.0 source.** Use stable Rust and
+**This README describes DevKit 0.1.0.** Use stable Rust and
 Cargo, with Cargo's bin directory on PATH.
 
 ```bash
@@ -38,10 +38,9 @@ loopback listeners. A port number alone cannot identify a service.
 
 Remove a Cargo installation with `cargo uninstall devkit-cli`.
 
-[Published v0.0.1 binaries](https://github.com/sreevatsa33/devkit-rs/releases/tag/v0.0.1)
+[Published v0.1.0 binaries](https://github.com/sreevatsa33/devkit-rs/releases/tag/v0.1.0)
 cover Linux x86_64 GNU, Intel and Apple Silicon macOS, and Windows x64 MSVC.
-They predate baselines and later diagnostic fixes. The current source was
-run on Apple Silicon macOS. See [installation](docs/installation.md) and
+See [installation](docs/installation.md) and
 [platform validation](docs/supported-platforms.md) for checksums and test scope.
 
 ## Project reports and CI

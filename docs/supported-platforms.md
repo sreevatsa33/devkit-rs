@@ -1,7 +1,7 @@
 
 # Supported Platforms
 
-## Published v0.0.1 archives
+## Published v0.1.0 archives
 
 | Operating system | Architecture | Rust target |
 |---|---|---|
@@ -10,16 +10,13 @@
 | macOS | Apple Silicon | `aarch64-apple-darwin` |
 | Windows | x86_64 | `x86_64-pc-windows-msvc` |
 
-[Release assets](https://github.com/sreevatsa33/devkit-rs/releases/tag/v0.0.1)
-use `devkit-0.0.1-<target>.tar.gz` (Windows uses `.zip`). All four
-checksums and executable formats were checked. Only the Apple Silicon
-archive was installed, launched and removed during this audit.
+[Release assets](https://github.com/sreevatsa33/devkit-rs/releases/tag/v0.1.0)
+use `devkit-0.1.0-<target>.tar.gz` (Windows uses `.zip`).
 
-The 0.1.0 candidate is unpublished. Local build and runtime testing covered
-Apple Silicon macOS. Linux, Intel macOS and Windows remain build targets
-pending native validation of this revision. Script fixtures do not establish
-runtime compatibility. Earlier master builds succeeded on those three
-targets. The hosted Apple Silicon job failed to acquire a runner.
+The 0.1.0 code passed native CLI smoke tests on Linux x86_64, Intel macOS
+and Windows x64 in CI. Apple Silicon macOS was tested locally, including
+archive installation and removal. Installer fixtures alone do not establish
+end-to-end installation on other platforms.
 
 ## Support policy
 

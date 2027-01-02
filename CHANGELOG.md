@@ -3,7 +3,7 @@
 
 All notable changes to DEVKIT are documented here.
 
-## 0.1.0 — Unreleased
+## [0.1.0](https://github.com/sreevatsa33/devkit-rs/releases/tag/v0.1.0) - 2027-01-02
 
 - Add versioned warning baselines with Clap help, explicit update and read-only
   CI checks. Ordinary dirty-tree warnings are excluded from comparisons.
