@@ -20,8 +20,8 @@ For a standalone build use `cargo build --release --locked` and run
 
 ## Published archives
 
-Download the [v0.0.1 archive and SHA256SUMS](https://github.com/sreevatsa33/devkit-rs/releases/tag/v0.0.1).
-This older release lacks baselines. Use [the target table](supported-platforms.md)
+Download the [v0.1.0 archive and SHA256SUMS](https://github.com/sreevatsa33/devkit-rs/releases/tag/v0.1.0).
+Use [the target table](supported-platforms.md)
 to choose the archive yourself. Installers copy the supplied binary without
 detecting architecture or checking its hash. Verify before extracting.
 Checksums from the same release detect corruption, but provide no independent
@@ -35,7 +35,7 @@ aarch64-apple-darwin. Example for native Apple Silicon in a clean download direc
 with one archive and SHA256SUMS (replace the target as needed).
 
 ```bash
-archive=devkit-0.0.1-aarch64-apple-darwin.tar.gz
+archive=devkit-0.1.0-aarch64-apple-darwin.tar.gz
 grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - &&
   tar -xzf "$archive"
 cd "${archive%.tar.gz}"
@@ -53,11 +53,11 @@ directory run `bash uninstall.sh` to remove the executable.
 In PowerShell compare the two hashes before continuing.
 
 ```powershell
-$archive = 'devkit-0.0.1-x86_64-pc-windows-msvc.zip'
+$archive = 'devkit-0.1.0-x86_64-pc-windows-msvc.zip'
 $expected = (Select-String -Path SHA256SUMS -SimpleMatch "  $archive").Line
 if ($expected -ne "$((Get-FileHash $archive -Algorithm SHA256).Hash)  $archive") { throw 'Checksum mismatch' }
 Expand-Archive $archive -DestinationPath .\devkit-download
-Set-Location .\devkit-download\devkit-0.0.1-x86_64-pc-windows-msvc
+Set-Location .\devkit-download\devkit-0.1.0-x86_64-pc-windows-msvc
 .\install.ps1
 devkit --version
 ```
