@@ -17,10 +17,14 @@ if ($InstallDir.TrimEnd('\', '/') -eq $Root.TrimEnd('\', '/')) {
 
 $Binary = Join-Path $SourceDir "devkit.exe"
 $Destination = Join-Path $InstallDir "devkit.exe"
-$TemporaryBinary = Join-Path $InstallDir "devkit.exe.tmp"
+$TemporaryBinary = Join-Path $InstallDir ([IO.Path]::GetRandomFileName())
 
-if (!(Test-Path $Binary -PathType Leaf)) {
+if (!(Test-Path -LiteralPath $Binary -PathType Leaf)) {
     throw "DEVKIT binary not found: $Binary"
+}
+
+if ($InstallDir.Contains(';') -or (Test-Path -LiteralPath $Destination -PathType Container)) {
+    throw "Invalid installation destination."
 }
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null

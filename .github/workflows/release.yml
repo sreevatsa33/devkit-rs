@@ -101,7 +101,16 @@ jobs:
           python-version: "3.x"
 
       - name: Build binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
+
+      - name: Smoke test native CLI
+        shell: bash
+        run: |
+          binary="target/${{ matrix.target }}/release/devkit"
+          if [[ "$RUNNER_OS" == Windows ]]; then binary="$binary.exe"; fi
+          "$binary" --version
+          "$binary" diagnose --json
+          "$binary" baseline --help
 
       - name: Package release
         env:

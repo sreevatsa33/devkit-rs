@@ -50,6 +50,22 @@ fn parse_alternative(alternative: &str) -> Result<VersionReq, String> {
             return Err(format!("Missing version in range token: {token}"));
         }
 
+        // npm fills omitted components with zeros for these lower/upper bounds.
+        let padded;
+        let value = if matches!(operator, ">=" | "<")
+            && value
+                .split('.')
+                .all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+        {
+            padded = match value.matches('.').count() {
+                0 => format!("{value}.0.0"),
+                1 => format!("{value}.0"),
+                _ => value.to_owned(),
+            };
+            &padded
+        } else {
+            value
+        };
         let version =
             normalize_version(value).map_err(|_| format!("Unsupported range token: {token}"))?;
 
@@ -97,6 +113,12 @@ pub fn satisfies(version: &str, range: &str) -> RangeResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_engine_bounds() {
+        assert_eq!(satisfies("v20.5.1", ">=18 <21"), RangeResult::Matches);
+        assert_eq!(satisfies("18.1.0", ">=18.2"), RangeResult::DoesNotMatch);
+    }
 
     #[test]
     fn matches_caret_range() {

@@ -8,7 +8,7 @@ BINARY="$SOURCE_DIR/devkit"
 DESTINATION="$INSTALL_DIR/devkit"
 TEMP_BINARY=""
 
-if [[ "$INSTALL_DIR" == "/" || -z "$INSTALL_DIR" ]]; then
+if [[ "$INSTALL_DIR" != /* || "$INSTALL_DIR" == "/" ]] || [[ -d "$INSTALL_DIR" && "$INSTALL_DIR" -ef / ]]; then
     echo "Error: Invalid installation directory."
     exit 1
 fi
@@ -29,6 +29,11 @@ if ! command -v install >/dev/null 2>&1; then
 fi
 
 mkdir -p "$INSTALL_DIR"
+
+if [[ -d "$DESTINATION" || -L "$DESTINATION" || "$INSTALL_DIR" -ef / ]]; then
+    echo "Error: Unsafe installation destination." >&2
+    exit 1
+fi
 
 TEMP_BINARY="$(mktemp "$INSTALL_DIR/.devkit.XXXXXX")"
 trap 'if [[ -n "$TEMP_BINARY" && -f "$TEMP_BINARY" ]]; then rm -f "$TEMP_BINARY"; fi' EXIT
