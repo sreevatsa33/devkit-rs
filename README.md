@@ -1,4 +1,4 @@
-<p align="center">
+ <p align="center">
   <img src="assets/icons/devkit-mark.svg" width="120" alt="DEVKIT logo">
 </p>
 
@@ -8,18 +8,14 @@
   A local-first developer diagnostics toolkit.
 </p>
 
-# DEVKIT
-
-**A local-first developer diagnostics toolkit.**
-
-DEVKIT is a command-line utility for inspecting development environments, identifying common project issues, and organizing diagnostic findings into actionable reports.
+DEVKIT is a command-line tool for inspecting development environments, finding common project issues, and turning diagnostic findings into actionable reports.
 
 It brings project configuration checks, npm dependency analysis, runtime detection, Git diagnostics, local TCP port inspection, and optional local AI explanations into one CLI.
 
 ## Features
 
 - **Project diagnostics** — inspect project structure and common development configuration.
-- **npm dependency analysis** — examine declared dependencies, npm lockfile consistency, installed packages, and Node.js engine requirements.
+- **npm dependency analysis** — check declared dependencies, lockfile consistency, installed packages, and Node.js engine requirements.
 - **Runtime detection** — identify available development runtimes and report missing or incompatible tools.
 - **Configuration checks** — inspect TypeScript configuration, Docker availability, Git ignore configuration, and other common project settings.
 - **Security-oriented checks** — identify environment files tracked by Git without reading their contents.
@@ -27,17 +23,97 @@ It brings project configuration checks, npm dependency analysis, runtime detecti
 - **Port diagnostics** — inspect local TCP port availability and identify reachable local listeners.
 - **Structured output** — generate JSON diagnostic reports.
 - **Issue prioritization** — group warnings into categorized issues with priority scores and suggested actions.
-- **Optional local AI explanations** — use Ollama to explain diagnostic findings without sending project diagnostic context to a hosted AI API.
-- **Read-only project inspection** — diagnostics do not automatically modify inspected project files or execute suggested remediation commands.
+- **Optional local AI explanations** — use Ollama to explain findings locally; AI explanations are optional and are not required for deterministic diagnostics.
+- **Read-only inspection** — diagnostics do not automatically modify inspected project files or execute suggested remediation commands.
 
-## Commands
+## Quick start
 
-### General
+DEVKIT requires no AI service for its standard diagnostics.
+
+After installing it, run:
+
+```bash
+devkit diagnose
+```
+
+Inspect a specific project:
+
+```bash
+devkit diagnose --path ./my-project
+```
+
+Generate a machine-readable report:
+
+```bash
+devkit diagnose --path ./my-project --json
+```
+
+Inspect common development ports:
+
+```bash
+devkit ports
+```
+
+See all available commands and options:
 
 ```bash
 devkit --help
-devkit --version
 ```
+
+## Installation
+
+### Install from source
+
+DEVKIT is written in Rust. You need the stable Rust toolchain and Cargo.
+
+Clone the repository:
+
+```bash
+git clone https://github.com/sreevatsa33/devkit-rs.git
+cd devkit-rs
+```
+
+Install the CLI:
+
+```bash
+cargo install --path .
+```
+
+Make sure Cargo's binary directory is on your `PATH` (normally `~/.cargo/bin` on Linux and macOS, and `%USERPROFILE%\.cargo\bin` on Windows). Then run:
+
+```bash
+devkit --help
+devkit diagnose
+```
+
+To build without installing:
+
+```bash
+cargo build --release
+```
+
+The executable will be available at `target/release/devkit` (or `target\release\devkit.exe` on Windows).
+
+To uninstall a source-installed copy:
+
+```bash
+cargo uninstall devkit-cli
+```
+
+### Prebuilt releases
+
+Prebuilt archives will be listed on the [GitHub Releases page](https://github.com/sreevatsa33/devkit-rs/releases) as they become available. Check the release notes and attached assets for the supported operating systems and architectures before downloading.
+
+The initial packaging targets are:
+
+- Linux x86_64 (GNU)
+- macOS Intel (x86_64)
+- macOS Apple Silicon (ARM64)
+- Windows x86_64 (MSVC)
+
+Do not assume an archive is available for a platform unless it is attached to a published release.
+
+## Commands
 
 ### Project diagnostics
 
@@ -59,19 +135,23 @@ Generate JSON output:
 devkit diagnose --path ./my-project --json
 ```
 
-Request a local AI explanation:
+### Optional local AI explanations
+
+DEVKIT can use [Ollama](https://ollama.com/) to provide explanations of diagnostic findings. The regular diagnostic commands do not require Ollama.
+
+Request an explanation:
 
 ```bash
 devkit diagnose --path ./my-project --ai
 ```
 
-Choose an Ollama model:
+Choose a model that is already available in your local Ollama installation:
 
 ```bash
 devkit diagnose --path ./my-project --ai --model qwen2.5:3b
 ```
 
-When a dependency is missing from the npm lockfile or appears only in its root dependencies, `--ai` uses the warning details and recommendations directly. For other warnings, install Ollama in PATH and make sure the selected model is available locally.
+The selected model must be available locally. AI explanations are supplementary: diagnostic findings come from DEVKIT's checks, not from the language model.
 
 ### Port diagnostics
 
@@ -96,49 +176,6 @@ devkit ports --json
 
 Port checks use local TCP connections. A reachable port does not establish the identity or application protocol of the service using it.
 
-## Installation
-
-DEVKIT provides platform-specific packaging and installation scripts.
-
-The initial release targets:
-
-- Linux x86_64 (GNU)
-- macOS Intel (x86_64)
-- macOS Apple Silicon (ARM64)
-- Windows x86_64 (MSVC)
-
-Download the archive matching your operating system and architecture from the GitHub Releases page when a release is published.
-
-Extract the archive and run the included installer.
-
-On Linux and macOS:
-
-```bash
-./install.sh
-```
-
-To uninstall:
-
-```bash
-./uninstall.sh
-```
-
-On Windows PowerShell:
-
-```powershell
-.\install.ps1
-```
-
-To uninstall:
-
-```powershell
-.\uninstall.ps1
-```
-
-The installer places the executable in the configured installation directory. The default is `~/.local/bin` on Unix-like systems and the corresponding `.local\bin` directory under the Windows user profile.
-
-The `DEVKIT_INSTALL_DIR` environment variable can override the installation directory.
-
 ## Documentation
 
 | Document | Description |
@@ -152,41 +189,30 @@ The `DEVKIT_INSTALL_DIR` environment variable can override the installation dire
 | [Contributing](CONTRIBUTING.md) | Contribution guidelines |
 | [Security](SECURITY.md) | Security policy |
 
-## Building from Source
+## Building and testing
 
-DEVKIT is written in Rust.
-
-Requirements:
-
-- Rust stable toolchain
-- Cargo
-
-Clone the repository:
-
-```bash
-git clone https://github.com/sreevatsarajesh/devkit-rs.git
-cd devkit-rs
-```
-
-Build:
+Build the project:
 
 ```bash
 cargo build --release
 ```
 
-Run:
-
-```bash
-cargo run -- --help
-```
-
-Run the test suite:
+Run the Rust test suite:
 
 ```bash
 cargo test --all-targets --all-features
 ```
 
-## Project Structure
+Run formatting and lint checks:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+```
+
+The repository's CI workflow also runs the Python tests, dependency audit, Windows installer tests, and platform build jobs.
+
+## Project structure
 
 ```text
 devkit-rs/
@@ -203,33 +229,27 @@ devkit-rs/
 └── tests/
 ```
 
-## Design Principles
+## Design principles
 
-1. Local-first execution.
-2. Diagnostic findings backed by observable evidence.
-3. Read-only inspection of project files.
-4. No automatic remediation or destructive actions.
-5. Avoid reading or exposing secret values.
-6. Explicit reporting of unavailable or unsupported checks.
-7. Recommendations remain separate from execution.
+1. **Local-first execution** — standard diagnostics run locally.
+2. **Evidence-backed findings** — report issues based on observable project state.
+3. **Read-only inspection** — do not modify the inspected project automatically.
+4. **No automatic remediation** — recommendations are separate from execution.
+5. **Secret-conscious checks** — avoid reading or exposing secret values.
+6. **Explicit uncertainty** — report unavailable or unsupported checks rather than guessing.
+7. **Optional AI** — language-model explanations supplement deterministic checks; they do not replace them.
 
-## Release Status
+## Project status
 
-**Current version target: 0.0.1**
+DEVKIT is at an early release stage (version target: `0.0.1`). The native macOS Apple Silicon build, release archive, installation, uninstallation, and local Python packaging tests have been verified. Linux, macOS Intel, and Windows release validation remains in progress.
 
-DEVKIT is undergoing initial release validation.
-
-The native macOS Apple Silicon build, release archive, installation, uninstallation, and local Python packaging tests have been verified.
-
-Linux, macOS Intel, and Windows release validation remains part of the initial release process.
-
-Official release packages will be published through GitHub Releases after cross-platform validation.
+Check the [GitHub Releases page](https://github.com/sreevatsa33/devkit-rs/releases) for published binaries and platform-specific availability. Until an appropriate prebuilt archive is published, install from source using the instructions above.
 
 ## Author
 
 Created and maintained by **Sreevatsa Rajesh**.
 
-Original repository: [sreevatsarajesh/devkit-rs](https://github.com/sreevatsarajesh/devkit-rs).
+Repository: [sreevatsa33/devkit-rs](https://github.com/sreevatsa33/devkit-rs).
 
 ## License
 
@@ -239,4 +259,4 @@ Copyright (C) 2026 Sreevatsa Rajesh.
 
 See [LICENSE](LICENSE) for the full license text.
 
-If you redistribute or modify DEVKIT, please comply with the AGPL-3.0-or-later terms and preserve the original copyright and attribution notices.
+If you redistribute or modify DEVKIT, comply with the AGPL-3.0-or-later terms and preserve the original copyright and attribution notices.
