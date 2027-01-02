@@ -96,50 +96,67 @@ fn conventional_port_usage(port: u16) -> Option<&'static str> {
 pub fn run(root: &Path) -> Vec<ExtraFinding> {
     let mut findings = Vec::new();
 
-    if let Ok(text) = std::fs::read_to_string(root.join("package.json"))
+    if let Ok(text) = crate::read_config(root.join("package.json"))
         && let Ok(manifest) = serde_json::from_str::<Value>(&text)
     {
-        let mut missing = Vec::new();
+        if crate::valid_dependencies(&manifest)
+            && ![".pnp.cjs", ".pnp.js"]
+                .iter()
+                .any(|file| root.join(file).exists())
+        {
+            let mut missing = std::collections::BTreeSet::new();
+            let mut checked = 0;
 
-        for section in ["dependencies", "devDependencies"] {
-            if let Some(dependencies) = manifest.get(section).and_then(Value::as_object) {
-                for name in dependencies.keys() {
-                    if !root.join("node_modules").join(name).exists() {
-                        missing.push(name.clone());
+            for section in ["dependencies", "devDependencies"] {
+                if let Some(dependencies) = manifest.get(section).and_then(Value::as_object) {
+                    for name in dependencies.keys() {
+                        if manifest
+                            .get("optionalDependencies")
+                            .and_then(|deps| deps.get(name))
+                            .is_some()
+                        {
+                            continue;
+                        }
+                        checked += 1;
+                        if !root.join("node_modules").join(name).is_dir() {
+                            missing.insert(name.clone());
+                        }
                     }
                 }
             }
-        }
 
-        if missing.is_empty() {
-            if manifest.get("dependencies").is_some() || manifest.get("devDependencies").is_some() {
-                findings.push(finding(
+            if missing.is_empty() {
+                if checked > 0 {
+                    findings.push(finding(
                     false,
                     "dependencies",
                     "Required npm packages are installed",
                     "All checked required direct dependencies were found in node_modules. Optional dependencies were not evaluated.".to_string(),
                     "No action required.",
                 ));
+                }
+            } else {
+                findings.push(finding(
+                    true,
+                    "dependencies",
+                    "Required npm packages are missing locally",
+                    format!(
+                        "Missing packages: {}.",
+                        missing.into_iter().collect::<Vec<_>>().join(", ")
+                    ),
+                    "Run npm install and inspect any installation errors.",
+                ));
             }
-        } else {
-            findings.push(finding(
-                true,
-                "dependencies",
-                "Required npm packages are missing locally",
-                format!("Missing packages: {}.", missing.join(", ")),
-                "Run npm install and inspect any installation errors.",
-            ));
         }
-
         if let Some(required) = manifest
             .get("engines")
             .and_then(|v| v.get("node"))
             .and_then(Value::as_str)
         {
             match Command::new("node").arg("--version").output() {
-                    Ok(output) if output.status.success() => {
-                        let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        match crate::npm_semver::satisfies(&version, required) {
+                Ok(output) if output.status.success() => {
+                    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    match crate::npm_semver::satisfies(&version, required) {
                             crate::npm_semver::RangeResult::Matches => findings.push(finding(
                                 false,
                                 "runtime",
@@ -154,28 +171,28 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
                                 format!("Installed {version}; required {required}."),
                                 "Install a compatible Node.js version or update the project's engine requirement.",
                             )),
-                            crate::npm_semver::RangeResult::Unsupported(reason) => findings.push(finding(
+                            crate::npm_semver::RangeResult::Unsupported(_) => findings.push(finding(
                                 false,
                                 "runtime",
                                 "Node.js engine requirement could not be evaluated",
-                                format!("Requirement {required}: {reason}."),
+                                "Unsupported range or runtime version.".into(),
                                 "Check the Node.js engine requirement manually; this evaluator supports a subset of npm semver.",
                             )),
                         }
-                    }
-                    _ => findings.push(finding(
-                        true,
-                        "runtime",
-                        "Could not check the Node.js engine requirement",
-                        format!("The project declares Node.js requirement {required}, but node --version failed."),
-                        "Install Node.js and ensure it is available in PATH.",
-                    )),
                 }
+                _ => findings.push(finding(
+                    true,
+                    "runtime",
+                    "Could not check the Node.js engine requirement",
+                    "The project declares a Node.js requirement, but node --version failed.".into(),
+                    "Install Node.js and ensure it is available in PATH.",
+                )),
+            }
         }
     }
 
     let package_path = root.join("package.json");
-    if let Ok(text) = std::fs::read_to_string(&package_path)
+    if let Ok(text) = crate::read_config(&package_path)
         && let Ok(manifest) = serde_json::from_str::<Value>(&text)
         && let Some(scripts) = manifest.get("scripts").and_then(Value::as_object)
     {
@@ -205,7 +222,7 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
                 if missing.is_empty() {
                     "none".to_string()
                 } else {
-                    missing.join(", ")
+                    missing.into_iter().collect::<Vec<_>>().join(", ")
                 }
             ),
             "Add build, test, and lint scripts where they are relevant to the project.",
@@ -214,7 +231,7 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
 
     let tsconfig = root.join("tsconfig.json");
     if tsconfig.exists() {
-        match std::fs::read_to_string(&tsconfig)
+        match crate::read_config(&tsconfig)
             .ok()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         {
@@ -243,16 +260,16 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
                 }
             }
             None => findings.push(finding(
-                true,
+                false,
                 "configuration",
                 "TypeScript configuration could not be parsed",
-                "tsconfig.json exists but is not valid JSON.".to_string(),
-                "Correct the JSON syntax in tsconfig.json.",
+                "Could not read tsconfig.json as strict JSON. Comments and trailing commas are not supported.".to_string(),
+                "Verify the effective configuration with TypeScript.",
             )),
         }
     }
 
-    if root.join(".git").exists() && !root.join(".gitignore").exists() {
+    if root.join(".git").exists() && !root.join(".gitignore").is_file() {
         findings.push(finding(
             true,
             "configuration",
@@ -264,7 +281,7 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
 
     let has_dockerfile = ["Dockerfile", "dockerfile", "Containerfile"]
         .iter()
-        .any(|name| root.join(name).exists());
+        .any(|name| root.join(name).is_file());
 
     if has_dockerfile {
         match Command::new("docker").arg("--version").output() {
@@ -290,7 +307,7 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
     for port in monitored_ports {
         for address in reachable_loopbacks(port) {
             let process_detail = match listener_process(address) {
-                Some((pid, name)) => format!(" Process: {name}; PID: {pid}."),
+                Some((pid, name)) => format!(" Possible process: {name}; PID: {pid}."),
                 None => " The owning process could not be identified.".to_string(),
             };
 
@@ -320,8 +337,9 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .map(|output| output.stdout)
-        .unwrap_or_default();
+        .map(|output| output.stdout);
+    let tracking_known = tracked.is_some();
+    let tracked = tracked.unwrap_or_default();
     let tracked: Vec<_> = ENV_FILES
         .iter()
         .copied()
@@ -345,7 +363,11 @@ pub fn run(root: &Path) -> Vec<ExtraFinding> {
             false,
             "security",
             "Local environment files detected",
-            "Environment files exist and were not read. No tracked sensitive environment files were detected.".to_string(),
+            if tracking_known {
+                "No listed environment files were tracked.".into()
+            } else {
+                "Git tracking status unknown.".into()
+            },
             "Keep local environment files excluded from version control.",
         ));
     }
@@ -373,7 +395,11 @@ pub fn ports(requested: &[u16]) -> Vec<PortStatus> {
         .copied()
         .filter(|port| unique.insert(*port))
         .map(|port| {
-            let available = TcpListener::bind(("127.0.0.1", port)).is_ok();
+            // A wildcard listener can coexist with a specific bind on macOS.
+            let address = SocketAddr::from(([127, 0, 0, 1], port));
+            let available = TcpStream::connect_timeout(&address, Duration::from_millis(150))
+                .is_err()
+                && TcpListener::bind(address).is_ok();
             PortStatus { port, available }
         })
         .collect()
@@ -476,6 +502,12 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
         assert!(findings.iter().any(|f| f.warning
             && f.detail == "Tracked environment files: .env.test. Their contents were not read."));
+    }
+
+    #[test]
+    fn wildcard_listener_is_unavailable() {
+        let socket = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        assert!(!ports(&[socket.local_addr().unwrap().port()])[0].available);
     }
 
     #[test]

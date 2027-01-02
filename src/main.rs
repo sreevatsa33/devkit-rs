@@ -13,7 +13,7 @@ use std::process::Command;
 #[command(
     name = "devkit",
     version,
-    about = "A local-first developer utility toolkit"
+    about = "Inspect project configuration, dependencies and local ports"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -26,17 +26,26 @@ enum Commands {
     Diagnose {
         #[arg(short, long, default_value = ".")]
         path: PathBuf,
+        /// Emit machine-readable JSON
         #[arg(long)]
         json: bool,
+        /// Explain warnings with Ollama or built-in dependency guidance
         #[arg(long)]
         ai: bool,
-        #[arg(long, default_value = "qwen2.5:3b")]
+        #[arg(long, requires = "ai", default_value = "qwen2.5:3b")]
         model: String,
     },
-    #[command(about = "Check whether development ports are available")]
+    /// Compare or record warnings in .devkit-baseline.json
+    Baseline {
+        #[command(subcommand)]
+        command: baseline::Command,
+    },
+    /// Check TCP listeners and binds on 127.0.0.1
     Ports {
-        #[arg(short, long)]
+        /// TCP port to test (repeat for multiple ports)
+        #[arg(short, long, value_parser = clap::value_parser!(u16).range(1..))]
         port: Vec<u16>,
+        /// Emit machine-readable JSON
         #[arg(long)]
         json: bool,
     },
@@ -85,6 +94,16 @@ fn add_finding(
         detail,
         recommendation: recommendation.to_string(),
     });
+}
+
+fn read_config(path: impl AsRef<Path>) -> std::io::Result<String> {
+    let path = path.as_ref();
+    if !path.symlink_metadata()?.is_file() {
+        return Err(std::io::Error::other(
+            "Expected a regular configuration file",
+        ));
+    }
+    std::fs::read_to_string(path)
 }
 
 fn exists(root: &Path, name: &str) -> bool {
@@ -243,6 +262,40 @@ fn locked_dependency_version<'a>(
 const MISSING_FROM_LOCKFILE: &str = "Declared dependencies missing from npm lockfile";
 const UNDECLARED_IN_MANIFEST: &str = "Undeclared root dependencies in npm lockfile";
 
+fn valid_dependencies(value: &Value) -> bool {
+    value.is_object()
+        && [
+            "dependencies",
+            "devDependencies",
+            "optionalDependencies",
+            "peerDependencies",
+        ]
+        .iter()
+        .all(|section| {
+            value.get(section).is_none_or(|map| {
+                map.as_object().is_some_and(|deps| {
+                    deps.iter().all(|(name, spec)| {
+                        let valid_part = |part: &str| {
+                            !part.is_empty()
+                                && !part.starts_with('.')
+                                && part
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+                        };
+                        spec.is_string()
+                            && (valid_part(name)
+                                || name
+                                    .strip_prefix('@')
+                                    .and_then(|s| s.split_once('/'))
+                                    .is_some_and(|(scope, pkg)| {
+                                        valid_part(scope) && valid_part(pkg)
+                                    }))
+                    })
+                })
+            })
+        })
+}
+
 fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
     let lockfiles = [
         "package-lock.json",
@@ -269,34 +322,7 @@ fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
         );
     }
 
-    if !exists(root, "package-lock.json") {
-        if found.is_empty() {
-            add_finding(
-                findings,
-                Severity::Warning,
-                "dependencies",
-                "Node.js lockfile not found",
-                "No recognized lockfile found for the Node.js project.".to_string(),
-                "Generate and commit a lockfile using the package manager selected for this project.",
-            );
-        } else {
-            add_finding(
-                findings,
-                Severity::Info,
-                "dependencies",
-                "Detailed lockfile audit not yet supported",
-                format!(
-                    "Detected {}. The current integrity audit supports npm package-lock.json.",
-                    found.join(", ")
-                ),
-                "No integrity conclusion has been made for this lockfile format.",
-            );
-        }
-
-        return;
-    }
-
-    let manifest_text = match std::fs::read_to_string(root.join("package.json")) {
+    let manifest_text = match read_config(root.join("package.json")) {
         Ok(content) => content,
         Err(error) => {
             add_finding(
@@ -326,7 +352,45 @@ fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
         }
     };
 
-    let lock_text = match std::fs::read_to_string(root.join("package-lock.json")) {
+    if !valid_dependencies(&manifest) {
+        add_finding(
+            findings,
+            Severity::Warning,
+            "dependencies",
+            "Invalid package.json",
+            "Expected an object with dependency maps of package names to strings.".into(),
+            "Check package.json and dependency declarations.",
+        );
+        return;
+    }
+    if !exists(root, "package-lock.json") {
+        if found.is_empty() {
+            add_finding(
+                findings,
+                Severity::Warning,
+                "dependencies",
+                "Node.js lockfile not found",
+                "No recognized lockfile found for the Node.js project.".to_string(),
+                "Generate and commit a lockfile using the package manager selected for this project.",
+            );
+        } else {
+            add_finding(
+                findings,
+                Severity::Info,
+                "dependencies",
+                "Detailed lockfile audit not yet supported",
+                format!(
+                    "Detected {}. The current integrity audit supports npm package-lock.json.",
+                    found.join(", ")
+                ),
+                "No integrity conclusion has been made for this lockfile format.",
+            );
+        }
+
+        return;
+    }
+
+    let lock_text = match read_config(root.join("package-lock.json")) {
         Ok(content) => content,
         Err(error) => {
             add_finding(
@@ -388,7 +452,32 @@ fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
     let declared = dependency_names_for_sections(&manifest, &direct_sections);
     let specs = declared_dependency_specs(&manifest);
 
-    let root_package = lock.get("packages").and_then(|packages| packages.get(""));
+    let root_package = lock
+        .get("packages")
+        .and_then(|packages| packages.get(""))
+        .filter(|_| lock_version >= 2);
+    if lock_version >= 2 && !root_package.is_some_and(valid_dependencies) {
+        add_finding(
+            findings,
+            Severity::Warning,
+            "dependencies",
+            "Incomplete npm lockfile metadata",
+            "Missing or malformed root package record.".into(),
+            "Regenerate package-lock.json with a compatible npm version.",
+        );
+        return;
+    }
+    if lock_version == 1 && lock.get("dependencies").is_some_and(|v| !v.is_object()) {
+        add_finding(
+            findings,
+            Severity::Warning,
+            "dependencies",
+            "Incomplete npm lockfile metadata",
+            "Expected a dependency map.".into(),
+            "Regenerate the lockfile.",
+        );
+        return;
+    }
     let precise_root = root_package.is_some();
 
     let locked = if let Some(root_package) = root_package {
@@ -398,20 +487,6 @@ fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
     };
 
     let mut complete = true;
-
-    if !precise_root && lock_version >= 2 {
-        complete = false;
-        add_finding(
-            findings,
-            Severity::Warning,
-            "dependencies",
-            "Incomplete npm lockfile metadata",
-            format!(
-                "Lockfile version {lock_version} does not contain the expected root package record."
-            ),
-            "Regenerate package-lock.json with a compatible npm version.",
-        );
-    }
 
     let missing: Vec<String> = declared.difference(&locked).cloned().collect();
 
@@ -467,8 +542,8 @@ fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
             crate::npm_semver::RangeResult::DoesNotMatch => {
                 mismatches.push(format!("{name}: declared {range}, locked {locked_version}"));
             }
-            crate::npm_semver::RangeResult::Unsupported(reason) => {
-                unsupported.push(format!("{name}: {range} ({reason})"));
+            crate::npm_semver::RangeResult::Unsupported(_) => {
+                unsupported.push(name.clone());
             }
         }
     }
@@ -550,7 +625,8 @@ fn check_node_dependency_integrity(root: &Path, findings: &mut Vec<Finding>) {
 
 fn run_git(root: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
-        .arg("-C")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["-c", "core.fsmonitor=false", "-C"])
         .arg(root)
         .args(args)
         .output()
@@ -589,7 +665,7 @@ fn add_git_status_finding(findings: &mut Vec<Finding>, changes: Option<String>) 
             Severity::Warning,
             "git",
             "Git working tree status unavailable",
-            "The Git repository was detected, but `git status --short` failed. The working-tree state is unknown.".to_string(),
+            "The Git repository was detected, but Git inspection failed. The working-tree state is unknown.".to_string(),
             "Check that Git is available and that the repository can be inspected with `git status`.",
         ),
     }
@@ -727,15 +803,24 @@ fn diagnose(root: &Path) -> Result<DiagnosticReport, String> {
 
     match run_git(&root, &["rev-parse", "--is-inside-work-tree"]) {
         Some(result) if result == "true" => {
-            let changes = run_git(&root, &["status", "--short"]);
+            let changes = run_git(
+                &root,
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=normal",
+                    "--ignore-submodules=all",
+                ],
+            );
             add_git_status_finding(&mut findings, changes);
         }
+        _ if root.join(".git").exists() => add_git_status_finding(&mut findings, None),
         _ => add_finding(
             &mut findings,
             Severity::Info,
             "git",
             "Git repository not detected",
-            "The inspected directory is not inside a Git working tree.".to_string(),
+            "Could not confirm a working tree. Git may be unavailable.".to_string(),
             "Initialize Git if version control is intended for this project.",
         ),
     }
@@ -787,7 +872,7 @@ fn print_report(report: &DiagnosticReport) {
         println!("  Recommendation: {}", finding.recommendation);
     }
 
-    println!("\nROOT-CAUSE ANALYSIS");
+    println!("\nGROUPED WARNINGS");
     if report.issues.is_empty() {
         println!("No actionable warnings were grouped into issues.");
     } else {
@@ -820,14 +905,10 @@ fn print_report(report: &DiagnosticReport) {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("baseline") {
-        baseline::run(&args[1..]);
-        return;
-    }
     let cli = Cli::parse();
 
     match cli.command {
+        Commands::Baseline { command } => baseline::run(command),
         Commands::Diagnose {
             path,
             json,
@@ -835,12 +916,13 @@ fn main() {
             model,
         } => match diagnose(&path) {
             Ok(mut report) => {
+                let mut ai_failed = false;
                 if ai {
                     match intelligence::explain_with_ollama(&report.findings, &model) {
                         Ok(explanation) => report.ai_explanation = Some(explanation),
                         Err(error) => {
                             eprintln!("Local AI explanation unavailable: {error}");
-                            std::process::exit(1);
+                            ai_failed = true;
                         }
                     }
                 }
@@ -854,6 +936,9 @@ fn main() {
                     }
                 } else {
                     print_report(&report);
+                }
+                if ai_failed {
+                    std::process::exit(1);
                 }
             }
             Err(error) => {

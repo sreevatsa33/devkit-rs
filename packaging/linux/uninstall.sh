@@ -5,7 +5,7 @@ set -euo pipefail
 INSTALL_DIR="${DEVKIT_INSTALL_DIR:-$HOME/.local/bin}"
 BINARY="$INSTALL_DIR/devkit"
 
-if [[ "$INSTALL_DIR" == "/" || -z "$INSTALL_DIR" ]]; then
+if [[ "$INSTALL_DIR" != /* || "$INSTALL_DIR" == "/" ]] || [[ -d "$INSTALL_DIR" && "$INSTALL_DIR" -ef / ]]; then
     echo "Error: Invalid installation directory."
     exit 1
 fi

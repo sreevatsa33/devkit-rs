@@ -1,74 +1,74 @@
-
 # Installation
 
-DEVKIT is a local-first developer diagnostics toolkit.
+## Current source
 
-## Release downloads
-
-Download the archive matching your operating system and architecture from the GitHub Releases page.
-
-Available release targets planned for V0.0.1:
-
-| Platform | Architecture | Format |
-|---|---|---|
-| Linux | x86_64 | `.tar.gz` |
-| macOS | Intel x86_64 | `.tar.gz` |
-| macOS | Apple Silicon ARM64 | `.tar.gz` |
-| Windows | x86_64 | `.zip` |
-
-## Linux
-
-1. Download and extract the Linux archive.
-2. Open a terminal in the extracted directory.
-3. Run:
+Use current stable Rust and Cargo (edition 2024).
 
 ```bash
-chmod +x install.sh
-./install.sh
+git clone https://github.com/sreevatsa33/devkit-rs.git
+cd devkit-rs
+cargo install --path . --locked
+devkit --version
+devkit --help
 ```
 
-## macOS
+Cargo installs the **devkit** executable from the **devkit-cli** package.
+Add Cargo's bin directory to PATH (normally ~/.cargo/bin or
+%USERPROFILE%\.cargo\bin). Remove it with `cargo uninstall devkit-cli`.
+For a standalone build use `cargo build --release --locked` and run
+`target/release/devkit` or `target\release\devkit.exe`.
 
-1. Download and extract the macOS archive.
-2. Open Terminal in the extracted directory.
-3. Run:
+## Published archives
+
+Download the [v0.0.1 archive and SHA256SUMS](https://github.com/sreevatsa33/devkit-rs/releases/tag/v0.0.1).
+This older release lacks baselines. Use [the target table](supported-platforms.md)
+to choose the archive yourself. Installers copy the supplied binary without
+detecting architecture or checking its hash. Verify before extracting.
+Checksums from the same release detect corruption, but provide no independent
+signature. Use a trusted directory and a normal user account.
+
+### Linux and macOS
+
+Run `uname -m`. Linux x86_64 uses x86_64-unknown-linux-gnu,
+Intel macOS uses x86_64-apple-darwin and native arm64 macOS uses
+aarch64-apple-darwin. Example for native Apple Silicon in a clean download directory
+with one archive and SHA256SUMS (replace the target as needed).
 
 ```bash
-chmod +x install.sh
-./install.sh
+archive=devkit-0.0.1-aarch64-apple-darwin.tar.gz
+grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - &&
+  tar -xzf "$archive"
+cd "${archive%.tar.gz}"
+bash install.sh
+export PATH="$HOME/.local/bin:$PATH"
+devkit --version
 ```
 
-## Windows
+Linux can use `sha256sum -c -` in place of `shasum -a 256 -c -`.
+Persist the export in your shell profile if needed. From the same extracted
+directory run `bash uninstall.sh` to remove the executable.
 
-1. Download and extract the Windows archive.
-2. Open PowerShell in the extracted directory.
-3. Run:
+### Windows x64
+
+In PowerShell compare the two hashes before continuing.
 
 ```powershell
-Set-ExecutionPolicy -Scope Process Bypass
+$archive = 'devkit-0.0.1-x86_64-pc-windows-msvc.zip'
+$expected = (Select-String -Path SHA256SUMS -SimpleMatch "  $archive").Line
+if ($expected -ne "$((Get-FileHash $archive -Algorithm SHA256).Hash)  $archive") { throw 'Checksum mismatch' }
+Expand-Archive $archive -DestinationPath .\devkit-download
+Set-Location .\devkit-download\devkit-0.0.1-x86_64-pc-windows-msvc
 .\install.ps1
+devkit --version
 ```
 
-## Installation directories
+Follow your organization's script execution policy. The installer adds
+%USERPROFILE%\.local\bin to user and current PATH. Open a new terminal if needed.
+Run `.\uninstall.ps1` to remove devkit.exe. PATH is preserved.
 
-By default, installers use:
+### Existing installations
 
-- Linux: `~/.local/bin`
-- macOS: `~/.local/bin`
-- Windows: `%USERPROFILE%\.local\bin`
-
-Linux and macOS users may need to add the installation directory to PATH.
-
-## Build from source
-
-Requirements:
-- Rust stable
-- Cargo
-
-```bash
-git clone https://github.com/sreevatsarajesh/devkit-rs.git
-cd devkit-rs
-cargo build --release
-```
-
-Release availability and platform compatibility must be confirmed against the published release.
+Archive scripts default to ~/.local/bin. Set DEVKIT_INSTALL_DIR to an
+absolute private directory before both installation and removal to override it.
+An existing same-named executable may be replaced or removed without prompting.
+Check `command -v devkit` or `Get-Command devkit` for competing copies.

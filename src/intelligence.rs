@@ -184,6 +184,28 @@ pub fn explain_with_ollama(findings: &[Finding], model: &str) -> Result<String, 
         return Ok(explanation);
     }
 
+    // ollama run can pull absent models automatically.
+    let models = Command::new("ollama")
+        .arg("list")
+        .output()
+        .map_err(|e| format!("Could not start Ollama: {e}. Check PATH."))?;
+    if !models.status.success() {
+        return Err(format!(
+            "Could not list Ollama models: {}",
+            clean_ollama_output(&models.stderr)
+        ));
+    }
+    let latest = format!("{model}:latest");
+    if model.starts_with('-')
+        || !String::from_utf8_lossy(&models.stdout)
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_whitespace().next())
+            .any(|name| name == model || name == latest)
+    {
+        return Err("Model not installed. Choose a model from ollama list.".into());
+    }
+
     let report = serde_json::to_string(&relevant)
         .map_err(|error| format!("Could not prepare diagnostic context: {error}"))?;
 

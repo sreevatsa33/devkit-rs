@@ -50,6 +50,18 @@ class InstallerTests(unittest.TestCase):
         binary.chmod(0o755)
         return binary
 
+    def test_rejects_directory_and_symlink_destinations(self):
+        for platform in PLATFORMS:
+            source = self.root / platform
+            self.create_binary(source)
+            dest = self.install_dir / "devkit"
+            dest.mkdir()
+            self.assertNotEqual(self.run_script(platform, "install.sh", source).returncode, 0)
+            dest.rmdir()
+            dest.symlink_to(source)
+            self.assertNotEqual(self.run_script(platform, "install.sh", source).returncode, 0)
+            dest.unlink()
+
     def test_install_and_uninstall(self):
         for platform in PLATFORMS:
             with self.subTest(platform=platform):
